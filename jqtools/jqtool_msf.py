@@ -101,7 +101,7 @@ LingQuant CapitalAllocator 多策略容器：
 import inspect
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -141,6 +141,8 @@ __all__ = [
     "msf_same_priority",
     "msf_parallel",
     "msf_can_open",
+    "msf_ask",
+    "msf_close_all",
     "msf_preempt",
     "msf_next_free_sid",
     "msf_router_init",
@@ -356,6 +358,11 @@ class _MsfContext:
         self.vbook: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # 同级并行的优先级值（组属性，一个优先级值一份开关，不在腿上各带一份）
         self.parallel_groups: List[int] = []
+        # 抢占失效标记：被高优先级腿清过仓的腿，当天不再执行。
+        # sid -> {"date": "YYYYMMDD", "by": 抢占方 sid, "reason": str}
+        # 按天自动失效（读时比日期），不写清理任务；随配置一起持久化 ——
+        # 模拟盘每天重启，标记丢了，被抢的腿当天会重新跑起来。
+        self.detain: Dict[str, Dict[str, Any]] = {}
         self.initialized = False
 
     def reset_config(self):
@@ -644,6 +651,9 @@ def _spec_from_state() -> Dict[str, Any]:
             str(sid): dict((str(code), dict(meta or {})) for code, meta in (book or {}).items())
             for sid, book in _ctx.vbook.items()
         },
+        # 失效标记同样必须持久化：它决定被抢的腿当天还跑不跑，
+        # 重启后丢了等于把被抢的腿重新放出来。
+        "detain": dict((str(sid), dict(meta or {})) for sid, meta in _ctx.detain.items()),
     }
 
 
@@ -715,6 +725,9 @@ def _apply_spec(spec: Dict[str, Any]) -> None:
     _ctx.vbook = {
         str(sid): dict((str(code), dict(meta or {})) for code, meta in (book or {}).items())
         for sid, book in (spec.get("vbook") or {}).items()
+    }
+    _ctx.detain = {
+        str(sid): dict(meta or {}) for sid, meta in (spec.get("detain") or {}).items()
     }
     _ctx.initialized = True
 
@@ -1291,6 +1304,133 @@ def msf_can_open(sid: str, day: Any = None) -> Tuple[bool, List[Dict[str, Any]]]
     return (not blockers), blockers
 
 
+def _detain_of(sid: str, day: Any = None) -> Optional[Dict[str, Any]]:
+    """该腿当天是否被抢占失效；返回标记 dict，没有或已隔天则返回 ``None``。
+
+    按天失效而不是写清理任务：清理任务要在每个入口跑一遍，多一个失败点；
+    比日期只读不写，进程重启也不会漏清。
+    """
+    meta = _ctx.detain.get(str(sid))
+    if not isinstance(meta, dict) or not meta:
+        return None
+    day = str(day) if day else _today_str()
+    if not day:
+        return None
+    if str(meta.get("date") or "") != day:
+        return None
+    return dict(meta)
+
+
+def _holding_view(sid: str) -> Tuple[List[Any], List[Any], bool]:
+    """按框架规则推导持仓口径 → ``(holdings, real_holdings, phantom_mode)``。
+
+    规则只有一条：**同级并行组内的腿看虚拟账本，其余看真实持仓**。
+
+    为什么这样分：并行组里的腿各自按总资产算信号，真实资金谁先成交谁占，
+    所以「我这条腿有没有这只票」只能各记各的账；不并行的腿独占资金，
+    真实持仓就是唯一事实，再看账本反而会被「下单了但没成交」骗到。
+    """
+    acc = _acc(str(sid))
+    if acc is None:
+        return [], [], False
+    real = list(acc.get("holdings") or [])
+    if msf_parallel(int(acc.get("priority", 1))):
+        return list(msf_vbook_codes(sid)), real, True
+    return real, real, False
+
+
+def msf_ask(sid: str, day: Any = None) -> Dict[str, Any]:
+    """**子策略向容器问「我这一轮该不该跑」的唯一入口**（只读）。
+
+    子策略不需要知道别的腿存在：问一次，``run=False`` 就跳过，``run=True`` 就照自己的
+    逻辑算信号、把单交给 ``msf_buy`` / ``msf_buy_amount`` / ``msf_close``。
+
+    返回字段：
+
+    ==============  =====================================================
+    run             这一轮是否该执行
+    reason          不该执行的原因（空串=该执行）
+    holdings        本腿持仓，口径由框架推导：同级并行组→虚拟账本，否则→真实持仓
+    real_holdings   真实持仓（卖出/清仓一律按它算，账本只是信号视图）
+    vbook           虚拟账本里的代码
+    phantom_mode    holdings 是否走的账本口径
+    priority        本腿优先级
+    enabled         本腿是否启用
+    cash            账户可用现金
+    total           账户总资产
+    usable          本腿当前可用的目标市值额度
+    blocked_by      挡路的腿 ``[{'sid','priority','reason'}]``
+    detained        被抢占的标记 ``{'by','reason','date'}``，没被抢则 ``None``
+    must_close      不该执行但手里还有仓 → 策略调 ``msf_close_all(sid)`` 清掉
+
+    判序：未注册 → 已禁用 → 今日被抢占 → 有更高优先级占用 / 同级互斥。
+    """
+    _ensure(_ctx.context)
+    sid = str(sid)
+    day = str(day) if day else _today_str()
+    acc = _acc(sid)
+    if acc is None:
+        return {"sid": sid, "run": False, "reason": "未注册", "priority": 0,
+                "enabled": False, "holdings": [], "real_holdings": [], "vbook": [],
+                "phantom_mode": False, "cash": _available_cash(), "total": _total_value(),
+                "usable": 0.0, "blocked_by": [], "detained": None, "must_close": False}
+    priority = int(acc.get("priority", 1))
+    enabled = bool(acc.get("enabled", True))
+    holdings, real, phantom_mode = _holding_view(sid)
+    ok, blockers = msf_can_open(sid, day)
+    meta = _detain_of(sid, day)
+    if not enabled:
+        run, reason = False, "已禁用"
+    elif meta:
+        run, reason = False, "今日已被 %s 抢占" % (meta.get("by") or "?")
+    elif not ok:
+        run, reason = False, "；".join(
+            "%s(%s)" % (b.get("sid"), b.get("reason")) for b in blockers)
+    else:
+        run, reason = True, ""
+    return {
+        "sid": sid,
+        "run": run,
+        "reason": reason,
+        "priority": priority,
+        "enabled": enabled,
+        "holdings": list(holdings),
+        "real_holdings": list(real),
+        "vbook": list(msf_vbook_codes(sid)),
+        "phantom_mode": phantom_mode,
+        "cash": _available_cash(),
+        "total": _total_value(),
+        "usable": _usable(sid),
+        "blocked_by": blockers,
+        "detained": meta,
+        "must_close": bool((not run) and (real or holdings)),
+    }
+
+
+def msf_close_all(sid: str, phantom: bool = True) -> List[Dict[str, Any]]:
+    """清掉某腿的全部持仓与账本，返回逐笔结果（策略按 ``msf_ask`` 的 ``must_close`` 调用）。
+
+    ``phantom=True`` 连账本一起销：不清账本的话，账本口径的腿会一直以为自己有仓。
+    """
+    _ensure(_ctx.context)
+    sid = str(sid)
+    rows = []
+    for sec in list(_holding_view(sid)[1]):
+        order = msf_close(sec, phantom=phantom, sid=sid)
+        res = msf_fill_result(order, sec) or {}
+        rows.append({
+            "security": sec,
+            "filled": float(res.get("filled", 0.0) or 0.0),
+            "remaining": float(res.get("remaining", 0.0) or 0.0),
+            "ok": bool(res.get("is_full") or res.get("is_fill")),
+            "vbook_only": False,
+        })
+    for code in list(msf_vbook_codes(sid)):
+        msf_vbook_del(sid, code)
+    _persist_spec(_spec_from_state())
+    return rows
+
+
 def msf_preempt(sid: str, context: Any = None, targets: Optional[Sequence[str]] = None,
                 reason: str = "", clear_reserve: bool = False) -> Dict[str, List[Dict[str, Any]]]:
     """高优先级腿抢占：清掉优先级**严格更低**的腿，返回逐笔结果。
@@ -1347,6 +1487,11 @@ def msf_preempt(sid: str, context: Any = None, targets: Optional[Sequence[str]] 
             msf_vbook_del(other, code)
         if clear_reserve:
             _ctx.reserves.pop(other, None)
+        # 记失效：被抢的腿当天不再执行（它下次来问就是 run=False），
+        # 不需要任何人通知它，也不需要它自己清理状态。
+        day = _today_str()
+        if day:
+            _ctx.detain[other] = {"date": day, "by": sid, "reason": reason or "被抢占"}
         out[other] = rows
         _log("info", f"[抢占] {sid}(pri={my_pri}) 清 {other}(pri={po}) {len(rows)} 笔 "
                      f"reason={reason or '-'}")
@@ -1380,6 +1525,32 @@ def msf_owner(security: Any) -> Optional[str]:
 # ============================================================
 # 公开 API · 下单
 # ============================================================
+def _auto_preempt(sid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """``msf_buy`` 内建抢占：清掉所有优先级**严格更低**且占用中的腿。
+
+    为什么不看「钱够不够」：占用是布尔语义（有真实持仓 / 有账本 / 有当日待信号），
+    不是金额语义。高优先级腿有权清掉低优先级的持仓来腾位置，这是优先级规则本身，
+    交给金额判断就变成「钱还够就先不抢」，同一份规则出现两种结果。
+
+    同级不抢：同级之间的先后由 ``parallel_groups`` 决定（并行各记各账，互斥由
+    ``msf_can_open`` 挡），清同级等于凭空造出「谁先买谁赢」，与并行设计冲突。
+    """
+    me = _acc(str(sid))
+    if me is None:
+        return {}
+    my_pri = int(me.get("priority", 1))
+    day = _today_str()
+    targets = [
+        s for s, a in _ctx.accounts.items()
+        if s != str(sid) and a.get("enabled", True)
+        and int(a.get("priority", 1)) < my_pri
+        and _occupied_reasons(s, day)
+    ]
+    if not targets:
+        return {}
+    return msf_preempt(sid, targets=targets, reason="高优先级买入", clear_reserve=True)
+
+
 def _open(security: Any, value: float, sid: str, style: Any = None,
           incremental: bool = False, phantom: bool = False, price: Optional[float] = None):
     """买入收口：额度夹紧 + 归属登记。incremental=True 用 order_value（增量金额）。"""
@@ -1392,6 +1563,9 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
     if not acc.get("enabled", True):
         _log("warn", f"[容器] sid={sid} 已禁用，拒绝买入 {security}")
         return None
+    # 先抢占再下单：卖出回款后现金才够，且被抢标的的归属也一并释放，
+    # 所以必须在「标的是否已归属别腿」的冲突检查之前做。
+    _auto_preempt(sid)
     if not _ctx.allow_shared:
         owner = _ctx.owner.get(security)
         if owner is not None and owner != sid:
@@ -1399,6 +1573,12 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
             return None
 
     grant = min(float(value), _usable(sid))
+    # 再夹一次可用现金：抢占卖出后回款可能还没到账，且其他腿的占用只有引擎知道。
+    # 不夹的话 ``grant`` 只是「理论上限」，日志与 ``_register_owner`` 会按一个
+    # 买不起的金额记账（成交由引擎按现金截断，口径与日志对不上）。
+    cash = _available_cash()
+    if cash > 0:
+        grant = min(grant, cash)
     if incremental:
         order = _order_value(security, grant, style)
     else:

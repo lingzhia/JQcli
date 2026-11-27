@@ -85,8 +85,8 @@ class TestJqtoolMsf(unittest.TestCase):
         msf._ctx.reset_config()
         msf.msf_init(
             self.ctx,
-            strategies=[("S1", 0.5, 2), ("S2", 0.5, 1)],
-            min_open_grant=5000,
+            register=[{"sid": "S2", "ratio": 0.5, "priority": 1},
+                       {"sid": "S1", "ratio": 0.5, "priority": 2}],
             allow_shared=False,
         )
 
@@ -105,9 +105,31 @@ class TestJqtoolMsf(unittest.TestCase):
         self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S2")
 
     def test_conflict(self):
+        """同一标的不许被两条腿同时持有。
+
+        v0.4.0 起 S1(pri 2) 买 S2(pri 1) 持有的标的会**先抢占**（清掉 S2）再买，
+        所以这里断言「买成功且 S2 已被清空」，而不是旧版的「拒买」。
+        同级之间不抢占，冲突检查仍然生效，见 test_same_priority_conflict。
+        """
         msf.msf_buy("510300.XSHG", 40000, "S2")
         o = msf.msf_buy("510300.XSHG", 30000, "S1")
-        self.assertIsNone(o)
+        self.assertIsNotNone(o, "更高优先级应当先抢占再买入，而不是直接拒单")
+        self.assertEqual(msf.msf_holdings("S2"), [], "被抢腿的持仓必须已经清掉")
+        self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S1")
+
+    def test_same_priority_conflict(self):
+        """同级腿不抢占：同一标的已被同级占用时，另一条腿的买入被拒。"""
+        msf._ctx.reset_config()
+        msf.msf_init(
+            self.ctx,
+            register=[{"sid": "A", "ratio": 0.5, "priority": 1},
+                       {"sid": "B", "ratio": 0.5, "priority": 1}],
+            allow_shared=False,
+        )
+        self.assertIsNotNone(msf.msf_buy("510300.XSHG", 40000, "A"))
+        o = msf.msf_buy("510300.XSHG", 30000, "B")
+        self.assertIsNone(o, "同级之间不抢占，冲突检查必须拦住")
+        self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "A")
 
     def test_close_clears_owner(self):
         msf.msf_buy("510300.XSHG", 40000, "S2")
@@ -164,7 +186,8 @@ class TestJqtoolMsf(unittest.TestCase):
         msf._ctx.reset_config()
         msf.msf_init(
             self.ctx,
-            strategies=[("DABAN", 0.5, 1), ("BOTTOM", 0.5, 2)],
+            register=[{"sid": "DABAN", "ratio": 0.5, "priority": 1},
+                       {"sid": "BOTTOM", "ratio": 0.5, "priority": 2}],
             sid_rules={"by_prefix": {"51": "BOTTOM", "15": "BOTTOM"}, "default": "DABAN"},
         )
 
@@ -231,7 +254,7 @@ class TestJqtoolMsf(unittest.TestCase):
             self.assertTrue(hasattr(fake_g, msf._G_SPEC_KEY), "配置未写入 g 的新槽位")
             self.assertFalse(hasattr(fake_g, msf._G_SPEC_KEY_LEGACY))
             self.assertEqual(
-                sorted(s[0] for s in getattr(fake_g, msf._G_SPEC_KEY)["strategies"]),
+                sorted(s["sid"] for s in getattr(fake_g, msf._G_SPEC_KEY)["strategies"]),
                 ["BOTTOM", "DABAN"],
             )
             # 模拟进程重启：模块级状态全清，只剩 g
@@ -359,7 +382,7 @@ class TestJqtoolMsf(unittest.TestCase):
     def test_record_return_pct_never_absurd(self):
         """互斥腿 ratio=1.0 时，收益率必须落在该腿自己的成本尺度上。"""
         msf._ctx.reset_config()
-        msf.msf_init(self.ctx, strategies=[("ONLY", 1.0, 0)], min_open_grant=5000)
+        msf.msf_init(self.ctx, register=[{"sid": "ONLY", "ratio": 1.0, "priority": 0}])
         msf.msf_buy("510300.XSHG", 100000, "ONLY")
         pos = self.ctx.portfolio.positions["510300.XSHG"]
         pos.avg_cost = 20.0     # 成本 20 → 现价 10，浮亏 -50%
@@ -381,7 +404,9 @@ class TestJqtoolMsf(unittest.TestCase):
         msf._ctx.reset_config()
         msf.msf_init(
             self.ctx,
-            strategies=[("MACRO", 1.0, 0), ("DABAN", 1.0, 1), ("BOTTOM", 1.0, 2)],
+            register=[{"sid": "MACRO", "ratio": 1.0, "priority": 0},
+                       {"sid": "DABAN", "ratio": 1.0, "priority": 1},
+                       {"sid": "BOTTOM", "ratio": 1.0, "priority": 2}],
             sid_rules=rules,
         )
 
@@ -416,8 +441,10 @@ class TestJqtoolMsf(unittest.TestCase):
         rules = {"by_code": {"512890.XSHG": "MACRO", "513100.XSHG": "MACRO"},
                  "by_prefix": {"51": "BOTTOM"}, "default": "DABAN"}
         self._init_three_legs(rules)
-        msf.msf_buy("512890.XSHG", 40000, "MACRO")
+        # 先买高优先级的 BOTTOM、再买最低的 MACRO：v0.4.0 起高优先级买入会抢占
+        # 低优先级占用，反过来买会让 512890 在重启前就被清掉，测不到解析规则。
         msf.msf_buy("515880.XSHG", 30000, "BOTTOM")
+        msf.msf_buy("512890.XSHG", 40000, "MACRO")
         msf._ctx.reset_config()          # 进程重启（g 里的 spec 仍在）
         self.assertTrue(msf.msf_rebind(self.ctx))
         self.assertEqual(msf._ctx.owner.get("512890.XSHG"), "MACRO",
@@ -472,8 +499,9 @@ class TestAuditOwner(unittest.TestCase):
     def _init_with_rules(self, rules):
         msf.msf_init(
             self.ctx,
-            strategies=[("MACRO", 1.0, 0), ("DABAN", 1.0, 1), ("BOTTOM", 1.0, 2)],
-            min_open_grant=0,
+            register=[{"sid": "MACRO", "ratio": 1.0, "priority": 0},
+                       {"sid": "DABAN", "ratio": 1.0, "priority": 1},
+                       {"sid": "BOTTOM", "ratio": 1.0, "priority": 2}],
             allow_shared=False,
             default_rebuild_sid="DABAN",
             sid_rules=rules,
@@ -566,8 +594,9 @@ class TestReservePrimitives(unittest.TestCase):
         msf._ctx.reset_config()
         msf.msf_init(
             self.ctx,
-            strategies=[("MACRO", 1.0, 0), ("DABAN", 1.0, 1), ("BOTTOM", 1.0, 2)],
-            min_open_grant=0,
+            register=[{"sid": "MACRO", "ratio": 1.0, "priority": 0},
+                       {"sid": "DABAN", "ratio": 1.0, "priority": 1},
+                       {"sid": "BOTTOM", "ratio": 1.0, "priority": 2}],
             allow_shared=False,
         )
 
@@ -635,3 +664,74 @@ class TestSecTradableNow(unittest.TestCase):
     def test_returns_true_without_context(self):
         msf._ctx.context = None
         self.assertTrue(msf.msf_sec_tradable_now("513100.XSHG"))
+
+
+class TestAskAndPreempt(unittest.TestCase):
+    """msf_ask 统一查询 + msf_buy 内建抢占（v0.4.0）。
+
+    子策略只问一次容器（``msf_ask``）就知道该不该跑、手里有什么；「谁给谁让路」
+    由 ``msf_buy`` 自己做，策略侧不再手写抢占。
+    """
+
+    def setUp(self):
+        import datetime
+        self.ctx = FakeContext(100000)
+        self.ctx.current_dt = datetime.datetime(2026, 1, 6, 10, 0)
+        msf._ctx.reset_config()
+        msf._SPEC_FALLBACK.clear()
+        _patch_order(self.ctx)
+        msf.msf_init(self.ctx, register=[
+            {"sid": "MACRO", "priority": 0},
+            {"sid": "DABAN", "priority": 1},
+            {"sid": "MOMENTUM", "priority": 1},
+            {"sid": "BOTTOM", "priority": 2},
+        ], parallel_groups=[1])
+
+    def test_holdings_view_follows_parallel_group(self):
+        """并行组用账本、非并行组用真实持仓 —— 由框架按 parallel_groups 推导。"""
+        msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
+        st = msf.msf_ask("DABAN")
+        self.assertTrue(st["phantom_mode"], "同级并行组应按账本口径")
+        self.assertEqual(st["holdings"], ["600000.XSHG"])
+        self.assertFalse(msf.msf_ask("MACRO")["phantom_mode"],
+                         "不在并行组的腿必须按真实持仓，账本只是信号视图")
+
+    def test_same_priority_group_runs_in_parallel(self):
+        msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
+        self.assertTrue(msf.msf_ask("MOMENTUM")["run"], "并行组内互不挡住")
+        self.assertFalse(msf.msf_ask("MACRO")["run"], "低优先级必须被更高优先级挡住")
+
+    def test_buy_preempts_lower_priority_and_detains_today(self):
+        msf.msf_buy("510300.XSHG", 50000, "MACRO")
+        self.assertTrue(msf.msf_holdings("MACRO") or msf.msf_owner("510300.XSHG"))
+        msf.msf_buy("600000.XSHG", 30000, "DABAN", phantom=True, price=10.0)
+        self.assertFalse(msf.msf_holdings("MACRO"), "高优先级买入前必须清掉低优先级持仓")
+        st = msf.msf_ask("MACRO")
+        self.assertFalse(st["run"])
+        self.assertIn("抢占", st["reason"])
+        self.assertEqual(st["detained"]["by"], "DABAN")
+        # 跨日自动失效（不写清理任务，比日期）
+        self.assertIsNone(msf.msf_ask("MACRO", day="20260107")["detained"],
+                          "隔天还生效的话，被抢的腿会永久停摆")
+
+    def test_does_not_preempt_same_priority(self):
+        msf.msf_buy("159915.XSHE", 20000, "MOMENTUM", phantom=True, price=10.0)
+        msf.msf_buy("600000.XSHG", 20000, "DABAN", phantom=True, price=10.0)
+        self.assertIn("159915.XSHE", msf.msf_vbook_codes("MOMENTUM"),
+                      "同级不抢：清同级等于推翻并行设计")
+
+    def test_bottom_preempts_both_lower_legs(self):
+        msf.msf_buy("600000.XSHG", 20000, "DABAN", phantom=True, price=10.0)
+        msf.msf_buy("159915.XSHE", 20000, "MOMENTUM", phantom=True, price=10.0)
+        msf.msf_buy("510500.XSHG", 30000, "BOTTOM", phantom=True, price=5.0)
+        self.assertEqual(msf.msf_vbook_codes("DABAN"), [])
+        self.assertEqual(msf.msf_vbook_codes("MOMENTUM"), [])
+        self.assertFalse(msf.msf_ask("DABAN")["run"])
+
+    def test_must_close_when_blocked_with_position(self):
+        msf.msf_buy("510300.XSHG", 50000, "MACRO")
+        msf.msf_buy("600000.XSHG", 10000, "DABAN", phantom=True, price=10.0)
+        st = msf.msf_ask("MACRO")
+        self.assertFalse(st["run"])
+        self.assertTrue(st["must_close"] or not st["real_holdings"],
+                        "被挡且还有仓时 must_close 必须为真，策略才知道要清")

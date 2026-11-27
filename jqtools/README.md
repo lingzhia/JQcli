@@ -181,8 +181,10 @@ cp jqtools/jqtool_msf.py /tmp/jqmsf.py && jqcli research upload /tmp/jqmsf.py
 
 **删除**（实测零触发或与三机制重复）：`ratio` 借用同行（`_others_unused`）、
 `max_borrow_ratio`、`enable_cash_clamp`、`min_open_grant`、`max_total_exposure_ratio`、
-`_ensure_nominal` 挤占链、`msf_idle` / `msf_used` / `msf_usable` / `msf_nominal`。
-多腿同时满仓时的超额，由引擎的现金校验自然拒单 —— 不再由容器二次削额度。
+`_ensure_nominal` 挤占链。多腿同时满仓时的超额，由引擎的现金校验自然拒单 ——
+不再由容器二次削额度。`msf_idle` / `msf_used` / `msf_usable` / `msf_nominal`
+仍留在模块里作内部实现（`msf_ask` 要用 `usable`），但已从 `__all__` 摘掉，
+策略侧不要再调。
 
 新增仲裁 API：`msf_occupied` / `msf_occupied_legs` / `msf_same_priority` /
 `msf_parallel` / `msf_can_open`（返回「能否开仓 + 被谁挡住」）/ `msf_preempt`。
@@ -191,13 +193,37 @@ cp jqtools/jqtool_msf.py /tmp/jqmsf.py && jqcli research upload /tmp/jqmsf.py
 **注册调度**时按它决定要不要给自己挂定时任务 —— 关掉的腿连 `run_daily` 都不注册，
 整个回测不跑它的函数（这是「开关不只是拒绝交易」的落点，2026-11-26）。
 
+### v0.4.0 抢占内建进容器（2026-11-27）
+
+v0.3.0 把 `msf_preempt` 作为原语交给策略，实际结果是策略侧手写了三处抢占
+（打板 09:30 让位、动量 14:55 清宏观腿、抄底清全场），容器 `_open()` 仍然不做
+优先级仲裁。这一版把它收进容器：**腿只负责把信号交给容器，容器决定要不要先清场**。
+
+- **`msf_ask(sid, day=None)`**：一条腿向容器问「我现在什么状态」，一次返回
+  `run / reason / priority / enabled / holdings / real_holdings / vbook / phantom_mode /
+  cash / total / usable / blocked_by / detained / must_close`。判序：未注册 → 已禁用 →
+  今日被抢占 → `msf_can_open` 的 blockers。
+- **持仓口径由框架推导**，不需要注册字段：`priority` 在 `parallel_groups` 里（同级并行）
+  → 返回账本 `holdings`；否则 → 返回真实持仓。`real_holdings` 始终给真实值，
+  账本口径的腿卖出时按它清。
+- **`msf_buy` 内建抢占**：`_open()` 在 `enabled` 之后、归属冲突检查之前调
+  `_auto_preempt(sid)` —— 清掉所有优先级**严格更低**且处于占用（持仓 / 账本 / 当日待信号）
+  的腿（`clear_reserve=True`），再下单。不看金额够不够，占用是布尔语义。
+- **`detain`**：被抢腿记 `{sid: {'date','by','reason'}}`，随 spec 持久化；
+  读时比日期，跨日自动失效（不写清理任务）。被抢腿当天 `msf_ask` 返回
+  `run=False, reason='今日已被 X 抢占', must_close=True`。
+- **`msf_close_all(sid, phantom=True)`**：清该腿真实持仓 + 全部账本。
+- `_open()` 的 grant 增加现金夹紧（`min(grant, 可用现金)`）。
+
+`msf_preempt` 仍是公开 API（策略可主动抢），但策略侧已不再调它。
+
 ## 本地 lq 策略怎么用
 
 聚宽侧靠 `jqcli research upload` 上传改名；本地侧走 LingRun 的扩展库：
 
 ```bash
 lingrun pip install jqtools/jqtool_msf.py --name jqmsf   # 装进 ~/.lingrun/libs/jqmsf/
-lingrun pip list                                        # 确认 v0.3.0 在位
+lingrun pip list                                        # 确认 v0.4.0 在位
 ```
 
 `--name jqmsf` 必不可少：文件名是 `jqtool_msf.py`，而策略（以及聚宽侧）import 的名字是
