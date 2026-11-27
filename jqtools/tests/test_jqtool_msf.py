@@ -105,17 +105,15 @@ class TestJqtoolMsf(unittest.TestCase):
         self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S2")
 
     def test_conflict(self):
-        """同一标的不许被两条腿同时持有。
+        """同一标的不许被两条腿同时持有，且**容器不会自动抢占**。
 
-        v0.4.0 起 S1(pri 2) 买 S2(pri 1) 持有的标的会**先抢占**（清掉 S2）再买，
-        所以这里断言「买成功且 S2 已被清空」，而不是旧版的「拒买」。
-        同级之间不抢占，冲突检查仍然生效，见 test_same_priority_conflict。
+        抢占必须由策略在独立时点显式调 msf_preempt —— 聚宽同一根 bar 内
+        「卖 ETF → 买股票」拿不到钱，在下单同一刻清场等于白清（2026-11-27 实测）。
         """
         msf.msf_buy("510300.XSHG", 40000, "S2")
         o = msf.msf_buy("510300.XSHG", 30000, "S1")
-        self.assertIsNotNone(o, "更高优先级应当先抢占再买入，而不是直接拒单")
-        self.assertEqual(msf.msf_holdings("S2"), [], "被抢腿的持仓必须已经清掉")
-        self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S1")
+        self.assertIsNone(o, "容器不做自动抢占，标的已归属别腿时直接拒买")
+        self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S2")
 
     def test_same_priority_conflict(self):
         """同级腿不抢占：同一标的已被同级占用时，另一条腿的买入被拒。"""
@@ -138,13 +136,14 @@ class TestJqtoolMsf(unittest.TestCase):
         self.assertAlmostEqual(msf.msf_used("S2"), 0)
 
     def test_priority_reclaim_on_high_pri_buy(self):
-        msf.msf_buy("513100.XSHG", 90000, "S2")  # 低优先级借满
-        self.assertGreater(msf.msf_used("S2"), 50000)
-        o = msf.msf_buy("518880.XSHG", 40000, "S1")  # 高优先级
+        """高优先级腿先显式抢占、再买入：低优先级持仓被清掉。"""
+        msf.msf_buy("513100.XSHG", 90000, "S2")  # 低优先级占着资金
+        self.assertTrue(msf.msf_holdings("S2"))
+        msf.msf_preempt("S1", reason="高优先级让位")   # 策略在独立时点清场
+        self.assertFalse(msf.msf_holdings("S2"), "抢占后低优先级持仓必须清空")
+        o = msf.msf_buy("518880.XSHG", 40000, "S1")
         self.assertIsNotNone(o)
         self.assertEqual(msf._ctx.owner.get("518880.XSHG"), "S1")
-        # S2 超额被挤占后不应再远超名义
-        self.assertLessEqual(msf.msf_used("S2"), 50000 + 1)
 
     def test_router(self):
         msf.msf_router_init("rot", {"rot": 1, "bottom": 2})
@@ -704,8 +703,9 @@ class TestAskAndPreempt(unittest.TestCase):
     def test_buy_preempts_lower_priority_and_detains_today(self):
         msf.msf_buy("510300.XSHG", 50000, "MACRO")
         self.assertTrue(msf.msf_holdings("MACRO") or msf.msf_owner("510300.XSHG"))
+        msf.msf_preempt("DABAN", reason="高优先级让位")
         msf.msf_buy("600000.XSHG", 30000, "DABAN", phantom=True, price=10.0)
-        self.assertFalse(msf.msf_holdings("MACRO"), "高优先级买入前必须清掉低优先级持仓")
+        self.assertFalse(msf.msf_holdings("MACRO"), "抢占后低优先级持仓必须清空")
         st = msf.msf_ask("MACRO")
         self.assertFalse(st["run"])
         self.assertIn("抢占", st["reason"])
@@ -723,6 +723,7 @@ class TestAskAndPreempt(unittest.TestCase):
     def test_bottom_preempts_both_lower_legs(self):
         msf.msf_buy("600000.XSHG", 20000, "DABAN", phantom=True, price=10.0)
         msf.msf_buy("159915.XSHE", 20000, "MOMENTUM", phantom=True, price=10.0)
+        msf.msf_preempt("BOTTOM", reason="抄底腾空全场")
         msf.msf_buy("510500.XSHG", 30000, "BOTTOM", phantom=True, price=5.0)
         self.assertEqual(msf.msf_vbook_codes("DABAN"), [])
         self.assertEqual(msf.msf_vbook_codes("MOMENTUM"), [])
