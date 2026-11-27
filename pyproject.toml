@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jqcli"
+version = "0.1.0"
+description = "聚宽（JoinQuant）平台命令行工具：积分、策略、一键回测、研究环境、社区"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Environment :: Console",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "httpx[http2]>=0.24",
+    "playwright",
+    "opencv-python",
+    "Pillow",
+    "ddddocr",
+    "h2>=4.0",
+]
+
+[project.scripts]
+jqcli = "cli.__main__:main"
+
+# 自动发现所有子包（modules.algorithm / modules.score / cli.commands 等），
+# 手写列表容易漏，漏掉的子包在非 editable 安装时会直接 import 失败。
+[tool.setuptools.packages.find]
+include = ["api*", "cli*", "core*", "modules*", "transport*"]
+
+[tool.setuptools.package-data]
+core = ["config.ini.example"]
+
+# 让包可以直接从源码目录使用
+[tool.setuptools.package-dir]
+"" = "."

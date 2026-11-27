@@ -1,0 +1,222 @@
+# JQCLI — 聚宽平台命令行工具
+
+**jqcli** 是一个命令行程序：用一条命令替代在聚宽（JoinQuant）网站上反复点鼠标 —— 查积分、跑签到与阅读任务、管理策略、一键回测、浏览研究环境文件、看社区帖子。面向人和 AI Agent 两种使用者，所有命令都有稳定的输出格式与退出码。
+
+安装后你就有了 `jqcli` 这个命令，不需要写 Python 代码。
+
+## 安装
+
+### 环境要求
+
+| 项 | 要求 |
+|---|---|
+| Python | 3.10 及以上（`python3 --version` 查看） |
+| pip | 随 Python 自带 |
+| 磁盘 | 依赖约 200MB（含 opencv、验证码识别） |
+| Chromium | **可选**，只有在用浏览器模式（如积分任务、CDP）时才需要 |
+
+### 方式一：源码安装（推荐）
+
+```bash
+git clone https://github.com/lingzhia/LingJQcli.git
+cd LingJQcli
+python3 -m pip install -e .
+jqcli --help
+```
+
+`-e` 是 editable 安装：改动源码立即生效，适合自己用和二次开发。装完 `jqcli` 就在 PATH 里，任何目录都能调用。
+
+### 方式二：一键脚本
+
+```bash
+bash scripts/jq_install
+```
+
+脚本会检查安装状态、比对版本、必要时补装依赖。已在源码里跑过 `pip install -e .` 的会直接跳过。
+
+### 浏览器模式准备（可选）
+
+只有积分任务、`--browser`、`--cdp`、`--agent` 这类页面交互才需要（具体判断见 [哪些功能必须用浏览器](#哪些功能必须用浏览器)）：
+
+```bash
+playwright install chromium
+```
+
+### 验证安装
+
+```bash
+jqcli --help          # 应打印 8 组子命令
+jqcli setup --check   # 只读体检：环境、配置、账号、登录态、接口连通性
+```
+
+### 不安装也能跑
+
+`scripts/` 下有一套薄封装，直接用 Python 从源码运行：
+
+```bash
+bash scripts/jq_query
+bash scripts/jq_backtest my_strategy.py --start 2026-01-01 --end 2026-06-11
+```
+
+适合临时试用，或者环境里不方便装包的时候。
+
+### 卸载
+
+```bash
+python3 -m pip uninstall jqcli
+rm -rf ~/.jqcli       # 连同配置、登录态、日志一起清掉
+```
+
+## 快速开始
+
+```bash
+jqcli setup                   # 首次使用：引导式配置，一条命令配齐并自检
+jqcli query                   # 确认登录态，顺带查积分
+jqcli score                   # 跑每日签到与阅读任务
+```
+
+`jqcli setup` 会依次检查依赖与 Chromium、生成 `~/.jqcli/config.ini`、写入账号、
+登录，然后跑一遍功能自检（积分查询、策略列表、研究环境文件列表）。重复执行是
+安全的：已经就绪的步骤会跳过。
+
+Agent 或 CI 里没有交互终端时，用参数一次配齐，不会卡在任何提问上：
+
+```bash
+printf '%s\n' "$JQCLI_PASSWORD" | jqcli setup --yes --json \
+  -u 13800000000 --account-name 主力 --password-stdin
+
+jqcli setup --check --json      # 只读体检，返回 ready/code 供程序判断
+```
+
+- `--yes` 关闭提问；stdin 不是终端时也会自动关闭。
+- 密码优先从 `--password-stdin` 读，其次环境变量 `JQCLI_PASSWORD`，最后 `--password`（会出现在进程列表，不推荐）。
+- `--accounts-file` 可一次导入多个账号（JSON 或 INI，`-` 表示从 stdin 读）。
+- 退出码：`0` 已就绪、`1` 未就绪（看 `--json` 里的 `code`）、`2` 参数错误。
+
+回测一个本地策略文件：
+
+```bash
+jqcli backtest my_strategy.py --start 2026-01-01 --end 2026-06-11 --capital 100000
+```
+
+策略文件需要 `from jqtool import *`（模块在 **LingStrategies 仓库** `jqtools/`，本仓库不再内置），这样回测日志才能被解析成交易与持仓。
+
+## 命令总览
+
+```text
+jqcli
+├── setup          初始化引导：配齐配置与账号，并自检
+├── query          查积分余额
+├── score          执行每日积分任务（签到 + 阅读）
+├── auth           登录 / 登录状态 / 多账号增删改查
+├── strategies     平台策略：列表、看代码、运行、历史回测记录
+├── backtest       本地策略一键回测；本地历史库查询；日志解析
+├── research       研究环境（Jupyter）文件：列表、下载、上传、删除
+└── community      社区：最新帖子、帖子详情、克隆社区策略
+```
+
+每个子命令下还有二级动作，用 `jqcli <命令> --help` 查看，例如 `jqcli strategies --help`。
+
+### 全局参数
+
+参数位置有讲究，写错位置不会报错、但可能不生效：
+
+```bash
+jqcli --account 1 strategies list     # 账号与模式类参数：写在子命令之前
+jqcli strategies list --json          # --json / --debug：写在子命令之后
+```
+
+`--json` 放在子命令之前会被子命令的默认值覆盖，静默失效——务必写在后面。
+
+| 参数 | 作用 |
+|---|---|
+| `--account` | 临时指定账号，支持索引 / 名称 / 手机号，不改默认配置 |
+| `--json` | 输出机器可读的 JSON |
+| `--http` / `--browser` / `--cdp` / `--agent` | 强制指定访问方式，默认是 HTTP 优先、按需降级浏览器 |
+| `--trace-network` | 把浏览器网络请求录成 HAR，排查问题时用 |
+| `--cookies-file` | 指定 cookie 文件，绕过默认账号体系 |
+| `--debug` | 打印调试日志 |
+
+### 输出与退出码
+
+- 成功返回 `0`，失败返回非 `0`，脚本里可以直接判断。
+- 默认输出是给人看的中文文本，加 `--json` 变成结构化数据。
+- 失败时标准错误会给出具体原因（未登录、文件不存在、平台接口报错等）。
+
+## 哪些功能必须用浏览器
+
+默认模式（HTTP 优先）下，绝大多数命令根本不启动浏览器。会用到浏览器的只有三类：
+
+| 触发方式 | 涉及功能 | 说明 |
+|---|---|---|
+| **必须用浏览器** | `jqcli score`（签到 + 阅读） | 平台只提供页面交互，没有对应接口；`--http` 也绕不过去 |
+| **HTTP 失败才自动降级** | `jqcli auth update`、`jqcli strategies history trades`、`jqcli strategies history positions` | 默认走 HTTP，接口失败时自动改用浏览器重试，不需要手动干预 |
+| **显式加 flag 才用** | 其余全部命令（策略增删改、一键回测、研究环境、社区） | 加 `--browser` / `--cdp` / `--agent` 才会启浏览器；不加就走 HTTP |
+
+浏览器路径需要 Chromium，装一次即可：
+
+```bash
+playwright install chromium
+```
+
+不用 `score` 的话，可以不装 Chromium——其余命令的 HTTP 路径不依赖它。
+
+**登录时的一个例外**：`auth login` 默认走 HTTP，遇到滑块验证码会直接失败，不会像 `auth update` 那样自动打开浏览器。需要滑块登录时显式指定：
+
+```bash
+jqcli --browser auth login     # 用浏览器完成一次滑块登录
+```
+
+登录成功后 cookie 落盘到 `~/.jqcli/`，后续 HTTP 命令直接复用，不需要每次开浏览器。
+
+## 技术架构
+
+分四层，上层不关心下层用什么方式访问聚宽：
+
+```
+CLI 层        cli/            命令行解析、输出格式化、退出码
+编排层        api/            JQClient 门面，所有方法统一返回 ApiResult
+调度层        api/transport/  决定这次操作走 HTTP 还是浏览器
+实现层        transport/      纯 HTTP 端点（httpx 直连，带 cookie 与重试）
+             modules/        浏览器自动化（Playwright）
+```
+
+默认策略是 **HTTP 优先**：能直连接口就不开浏览器，省时间也省资源。少数强依赖页面交互的操作（如签到）强制走浏览器；少数接口在 HTTP 失败时自动降级到浏览器。可以用 `--http` / `--browser` / `--cdp` 手动指定，决策细节见 `designs/05-dispatch.md`。
+
+其余支撑模块：日志解析（把回测日志变成结构化交易/持仓）、本地历史库（SQLite，记录每次回测的指标）、策略侧工具（`jqtools/` 已迁到 LingStrategies 仓库，运行在聚宽策略里）。
+
+## 数据落盘
+
+含账号信息、一定不能进 Git 的那部分运行期内容，都在 `~/.jqcli/` 下：
+
+| 内容 | 位置 | 为什么单独放 |
+|------|------|--------------|
+| 配置与登录态 | `config.ini`、`.jqcli_state.json`、`joinquant_cookies_*.json` | 含账号密码与 cookie |
+| 日志 | `log/` | 含手机号与接口参数 |
+| 截图 | `img/` | 登录页、验证码、报错截图 |
+| 浏览器 profile | `browser_data/` | 含登录 cookie |
+| 抓包 | `traces/` | HAR 含完整请求头 |
+
+首次运行会自动生成 `~/.jqcli/config.ini` 模板，填好账号密码再用 `jqcli auth login` 登录。想换位置可以设置环境变量 `JQCLI_HOME`。
+
+回测产物是例外：`result_jq/` 落在策略文件所在目录，跟策略放一起便于归档。从研究环境下文件默认下载到当前目录，也可以用 `--save-dir` 指定。
+
+仓库的 `.gitignore` 仍然保留这些目录名，作为误操作兜底。
+
+## 文档
+
+- `SKILL.md` — 面向 AI Agent 的完整用法（命令表、参数、策略文件要求）
+- `docs/USAGE.md` — 人类可读的使用说明与回测流程
+- `docs/test-guide.md` — 每个命令的验收标准
+- `designs/` — 设计文档，`05-dispatch.md` 是传输模式决策的唯一权威
+- `AGENTS.md` — 协作约定（提交规范、测试要求、代码风格）
+
+各模块的 Agent 工作流在 `skills/jqcli-*.md`。
+
+## 许可
+
+[MIT License](LICENSE)。
+
+本项目与聚宽（JoinQuant）官方无关，是第三方命令行工具。使用它产生的任何操作
+结果由使用者自行承担；聚宽平台的服务条款、积分规则与接口行为可能随时变化，
+工具不保证长期可用。请自行遵守平台的使用协议，不要用它做违反协议的事。

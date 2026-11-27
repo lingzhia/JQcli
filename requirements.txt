@@ -1,0 +1,6 @@
+httpx[http2]>=0.24
+playwright
+opencv-python
+Pillow
+ddddocr
+h2>=4.0

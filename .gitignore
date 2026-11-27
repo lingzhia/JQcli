@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+*.egg
+build/
+dist/
+.chromedriver_cache
+.playwright-mcp/
+.DS_Store
+
+# ---------------------------------------------------------------------------
+# 运行期产物一律写在 ~/.jqcli/ 下，正常不会出现在这里。
+# 下面这些规则是兜底：旧版本曾写在项目目录，人工操作也可能误落盘。
+# ---------------------------------------------------------------------------
+log/
+logs/
+/img
+*.log
+traces/
+*.har
+browser_data/
+result_jq/
+downloads/
+.jqbot_state
+
+# 本地配置与登录态（统一在 ~/.jqcli/）
+config.ini
+joinquant_cookies.json
+joinquant_cookies_*.json
+.jqcli_state.json
+
+# 历史存档（本地保留，git 不纳管）
+reference/
+
+.codegraph/
+
+# 本地 Agent 记忆目录（个人工作日志，不入库）
+.workbuddy/

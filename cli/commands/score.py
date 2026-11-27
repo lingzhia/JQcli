@@ -1,0 +1,22 @@
+"""cli.commands.score - score 子命令"""
+
+from cli._output import output_handler
+
+
+@output_handler(lambda args, r: (
+    print(f"\n积分任务完成!"),
+    print(f"  本次获得积分: +{r.data.gain_score}"),
+    print(f"  当前总积分: {r.data.total_score}"),
+))
+def run_score(args, client):
+    """执行积分任务"""
+    return client.run_score_task()
+
+
+@output_handler(lambda args, r: (
+    print(f"\n当前可用积分: {r.data}"),
+    print(f"当前总积分: {r.metadata.get('total', r.data)}"),
+))
+def run_query(args, client):
+    """查询积分"""
+    return client.query_score()

@@ -1,0 +1,19 @@
+[settings]
+active_index = 0
+max_verification_attempts = 5
+
+# 账号按 [account_N] 分段，N 从 0 开始。推荐用 `jqcli setup` 或 `jqcli auth add`
+# 写入；也可以手工照下面的格式填写后去掉注释符。
+#
+# [account_0]
+# name = 主要账号
+# username = 13800000000
+# password = 你的密码
+
+# 相对路径基于 ~/.jqcli 解析，也可填绝对路径
+[paths]
+hk_img_path = img/xy_img.png
+bg_img_path = img/yzm.png
+
+[transport]
+# http_cookie = your_cookie_here

@@ -1,0 +1,157 @@
+"""跨 jqcli 所有 -h 的一致性检查(硬规则,不变量)。
+
+约束:
+- 任何调用 _add_global_flags(p) 的子 parser,其 -h 必须有「全局选项」add_argument_group 标题
+- 顶层 jqcli -h 必须有「模式」组(装 --http/--browser/--cdp/--agent)和「账号」组(装 --account)
+- 所有可解析子命令 -h 退出码 0,stdout 非空
+"""
+
+import os
+import subprocess
+
+import pytest
+
+# 用 jqcli 二进制 (不是 python -m cli),避开 runpy 关于 cli.__main__ 的 RuntimeWarning
+# 注意:需要 JQCLI 仓库已 `pip install -e .` 或 PATH 里有 jqcli
+JQCLI_BIN = "/opt/homebrew/Caskroom/miniconda/base/bin/jqcli"
+
+
+# 全部可解析的 jqcli 子命令路径(不含顶层,不含父层不带业务的)
+# 与代码里 add_parser 路径保持一致;父层 strategies/auth/community/research 是 sub-only
+# 不调 _add_global_flags,故也不要求「全局选项」分组。
+SUBPATHS = [
+    ["setup"],
+    ["score"],
+    ["query"],
+    # auth 子命令(全部)
+    ["auth", "status"],
+    ["auth", "update"],
+    ["auth", "login"],
+    ["auth", "logout"],
+    ["auth", "list"],
+    ["auth", "add"],
+    ["auth", "switch"],
+    ["auth", "delete"],
+    ["auth", "rename"],
+    # strategies 子命令(全部)
+    ["strategies", "list"],
+    ["strategies", "create"],
+    ["strategies", "history"],
+    ["strategies", "history", "ls"],
+    ["strategies", "history", "stats"],
+    ["strategies", "history", "log"],
+    ["strategies", "history", "trades"],
+    ["strategies", "history", "positions"],
+    ["strategies", "history", "delete"],
+    ["strategies", "history", "detail"],
+    ["strategies", "run"],
+    ["strategies", "show"],
+    ["strategies", "code"],
+    ["strategies", "replace"],
+    ["strategies", "rename"],
+    ["strategies", "delete"],
+    ["strategies", "cancel"],
+    ["strategies", "result"],
+    ["strategies", "error"],
+    ["backtest"],
+    # backtest run -h (与上一条 backtest -h 不同,是子命令)
+    ["backtest", "run"],
+    # community
+    ["community", "latest"],
+    ["community", "detail"],
+    # research
+    ["research", "list"],
+    ["research", "show"],
+    ["research", "create"],
+    ["research", "delete"],
+    ["research", "rename"],
+    ["research", "download"],
+    ["research", "upload"],
+]
+
+
+def _run_help(path):
+    return subprocess.run(
+        [JQCLI_BIN, *path, "-h"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PYTHONWARNINGS": "ignore"},
+    )
+
+
+@pytest.mark.parametrize("path", SUBPATHS)
+def test_subcommand_help_exits_zero(path):
+    """任何可解析的子命令 -h 都能成功跑出帮助。"""
+    r = _run_help(path)
+    assert r.returncode == 0, (
+        f"jqcli {' '.join(path)} -h 退出码 {r.returncode}:\n"
+        f"--- stderr ---\n{r.stderr}\n--- stdout ---\n{r.stdout}"
+    )
+    assert r.stdout, f"jqcli {' '.join(path)} -h stdout 为空"
+
+
+@pytest.mark.parametrize("path", SUBPATHS)
+def test_global_options_grouped_under_label(path):
+    """任何调用 _add_global_flags(p) 的子 parser -h 都要有「全局选项」add_argument_group 标题。
+
+    修复点:`_add_global_flags` 当前用 p.add_argument(...),没有 add_argument_group,
+    所以全局选项和正经 options 平铺,视觉混乱。该函数应该用
+        group = p.add_argument_group("全局选项")
+        group.add_argument(...)
+    才能在 -h 里出现独立的「全局选项」分组标题。
+    """
+    r = _run_help(path)
+    assert "全局选项" in r.stdout, (
+        f"jqcli {' '.join(path)} -h 缺「全局选项」分组。"
+        f"\n检查 `_add_global_flags(p)` 是否用了 add_argument_group。"
+        f"\n--- 截取末尾 ---\n{r.stdout[-800:]}"
+    )
+
+
+def test_top_level_has_mode_group():
+    """顶层 jqcli -h 的 --http/--browser/--cdp/--agent 必须落在「模式」group 里。
+
+    检测 group 标题:argparse add_argument_group 默认输出 `标题:\\n  --xxx`,即 group
+    标题以冒号结尾,后接缩进选项行。允许标题名包含延伸词（如「模式选择」）,
+    所以用「模式[^:\\n]*:\\n  --」这种通配模式。
+    """
+    import re
+    r = _run_help([])
+    assert r.returncode == 0
+    assert re.search(r"模式[^:\n]*:\s*\n\s*--", r.stdout), (
+        "顶层 jqcli -h 缺「模式」add_argument_group,或 group 标题后没紧跟 -- 选项。"
+        "\n预期:独立的「模式」/「模式选择」group 标题(以冒号结尾),下含 --http / --cdp / --browser / --trace-network。"
+    )
+
+
+def test_top_level_has_account_group():
+    """顶层 jqcli -h 的 --account 必须落在「账号」group 里。
+
+    同 test_top_level_has_mode_group 的严格判别。
+    """
+    import re
+    r = _run_help([])
+    assert r.returncode == 0
+    assert re.search(r"账号[^:\n]*:\s*\n\s*--", r.stdout), (
+        "顶层 jqcli -h 缺「账号」add_argument_group,或 group 标题后没紧跟 -- 选项。"
+        "\n预期:独立的「账号」group 标题(以冒号结尾),下含 --account。"
+    )
+
+
+def test_subcommand_global_group_appears_after_business_options():
+    """「全局选项」分组必须出现在正经 options 段(或对应分组)之后,而不是挤在前面。
+
+    防止一种 regression:误把 group.add_argument 顺序倒过来,把「全局选项」放到了业务参数前。
+    """
+    # 用 backtest -h 当样本:它有完整的「回测参数/history 参数/parse 参数」+ 全局选项
+    r = _run_help(["backtest"])
+    assert r.returncode == 0
+    run_pos = r.stdout.find("回测参数")
+    global_pos = r.stdout.find("全局选项")
+    assert run_pos > 0, "backtest -h 缺「回测参数」分组"
+    assert global_pos > 0, "backtest -h 缺「全局选项」分组"
+    assert global_pos > run_pos, (
+        "backtest -h 「全局选项」出现在「回测参数」前面,顺序不对。"
+        "\n应保持调用顺序:业务参数 add_argument → _add_global_flags。"
+    )
