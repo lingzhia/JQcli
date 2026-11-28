@@ -132,7 +132,7 @@ def _hint_setup_if_needed(args) -> None:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="聚宽（JoinQuant）平台 CLI。覆盖积分任务 / 账号认证 / 策略 CRUD / 一键回测 / 研究环境 / 社区浏览。",
+        description="聚宽（JoinQuant）平台 CLI。覆盖积分任务 / 账号认证 / 策略 CRUD / 一键回测 / 研究环境 / 社区浏览 / 配置管理。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""常用示例：
   jqcli score                              # 执行每日积分任务
@@ -209,7 +209,7 @@ def main():
 
     # setup（放在最前：第一次使用的人应该先看到它）
     setup_parser = subparsers.add_parser(
-        "setup", help="初始化：引导配置账号、登录并自检",
+        "setup", help="初始化：配置账号与自定义库、登录并自检",
         description="一次性把用起来必需的东西配好：检查环境依赖、生成配置、"
                     "写入账号、登录、跑一遍功能自检。重复执行是安全的（幂等）。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
