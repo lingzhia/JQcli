@@ -77,6 +77,17 @@ qmt_account = 8800000001
 - 覆盖语义：PUT 已存在文件即覆盖（Jupyter contents API 原生行为）；
 - 只传库文件，不传 `tests/`、`examples/`、`__pycache__`。
 
+## 分发形态
+
+`jqtools/` 随 jqcli 包一起安装（`pyproject.toml` 的 `packages.find.include`
+含 `jqtools*`），原因：`setup` 的上传阶段需要本地库源码，源码目录只存在于
+Git 克隆里，纯 wheel 安装的用户会拿不到库、上传阶段永远 skip。
+
+- 库目录定位顺序：`JQCLI_JQTOOLS_DIR` 环境变量 → `core/` 所在目录的上一级
+  （Git 克隆时是仓库根，wheel 安装时是 `site-packages`）→ 当前工作目录。
+- `jqtools/tests` 与 `jqtools/examples` 通过 `exclude-package-data` 排除，
+  不随 wheel 分发（它们服务策略侧开发，不是运行时依赖）。
+
 ## setup 集成
 
 阶段插入（不新增顶层阶段，挂到现有流程）：

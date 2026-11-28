@@ -30,10 +30,19 @@ jqcli = "cli.__main__:main"
 # 自动发现所有子包（modules.algorithm / modules.score / cli.commands 等），
 # 手写列表容易漏，漏掉的子包在非 editable 安装时会直接 import 失败。
 [tool.setuptools.packages.find]
-include = ["api*", "cli*", "core*", "modules*", "transport*"]
+include = ["api*", "cli*", "core*", "modules*", "transport*", "jqtools*"]
+# tests/ 与 examples/ 无 __init__.py 也会被 setuptools 当 namespace 包收进
+# wheel（实测 28 个文件）；这条 exclude 是让它们不被打包的关键，
+# 下面的 exclude-package-data 是数据文件层的双保险。
+exclude = ["jqtools.tests*", "jqtools.examples*"]
 
 [tool.setuptools.package-data]
 core = ["config.ini.example"]
+
+# jqtools 作为包安装时，setuptools 会把包目录下的 tests/ 与 examples/ 一并当
+# 数据文件收进 wheel；它们只服务策略侧开发，不该随 CLI 分发。
+[tool.setuptools.exclude-package-data]
+jqtools = ["tests/*", "examples/*"]
 
 # 让包可以直接从源码目录使用
 [tool.setuptools.package-dir]
