@@ -116,6 +116,23 @@ POST /community/post/postView
 
 实现要点：**上报失败就不要发领取请求**——那必然被拒，还平白多一条可疑流量。
 
+#### 端到端实测（2026-11-29 新任务日，账号 139****8520）
+
+任务重置后 `taskList` 里 `login`/`post_view` 两键均缺失，跑一次 `jqcli --account 0 score`：
+
+```
+07:57:00 [Dispatcher] run_score_task，尝试 HTTP
+07:57:20 [Dispatcher] run_score_task，HTTP 成功
+
+  签到: 已完成
+  阅读: 已完成
+  本次获得积分: +2
+  当前总积分: 84
+```
+
+全程 20 秒、零浏览器。服务端真实状态核对：`{"post_view":{"status":1}, ..., "login":{"status":1}}`，
+积分 72/82 → 74/84。随后立即重跑一次：11 秒、`+0`、状态不变（幂等，不重复领取）。
+
 ### 修改名单
 
 ```python

@@ -67,7 +67,7 @@ python3 -m pip install -e .     # 装完 jqcli 就在 PATH 里
 jqcli --help                    # 能打印 8 组子命令即成功
 ```
 
-页面交互类命令（`score`、`--browser`/`--cdp`/`--agent`）另需一次 `playwright install chromium`。不跑 `score`、不做滑块登录的话可以不装。
+`--browser`/`--cdp`/`--agent` 这类页面交互才需要 `playwright install chromium`；`jqcli score` 与滑块登录已走纯 HTTP（依赖 numpy + opencv-python + Pillow，随包安装），不需要浏览器内核。
 不方便装包时可以用 `bash scripts/jq_<命令>` 从源码直接跑。
 
 手工分步的话，依次做这三步：
@@ -155,7 +155,7 @@ for code, pos in positions.items():
 ### 积分任务
 
 ```bash
-jqcli score              # 执行积分任务（签到 + 阅读文章）
+jqcli score              # 执行积分任务（签到 + 阅读文章），纯 HTTP，无需浏览器
 jqcli query             # 查询当前积分
 ```
 
