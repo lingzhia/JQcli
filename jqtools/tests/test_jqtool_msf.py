@@ -37,6 +37,7 @@ def _patch_order(ctx):
     price = 10.0
 
     def order_target_value(security, value, style=None):
+        ctx.last_target_value = (security, float(value))
         pf = ctx.portfolio
         pos = pf.positions.get(security)
         cur_val = pos.value if pos else 0.0
@@ -105,6 +106,35 @@ class TestJqtoolMsf(unittest.TestCase):
         self.assertIsNotNone(o)
         self.assertGreater(msf.msf_used("S2"), 0)
         self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S2")
+
+    def test_sell_proceeds_compensates_stale_cash(self):
+        """同一 bar 内先卖后买：引擎 portfolio 未反映回款时，容器用当天回款补上。
+
+        2026-11-28 线上复现：2021-11-01 宏观调仓换出 159949 后买第二个标的，
+        available_cash 只剩 1547.80，40% 仓位被迫变现金闲置到下次调仓。
+        """
+        msf.msf_buy("510300.XSHG", 40000, "S2")
+        msf.msf_close("510300.XSHG")
+        self.assertGreater(sum(msf._ctx.sell_proceeds.values()), 0.0, "卖出应当记下回款")
+        # 人为制造「回款没进 portfolio」的滞后态：现金和总资产都停在卖出前
+        self.ctx.portfolio.available_cash = 1500.0
+        msf.msf_buy("159915.XSHE", 30000, "S2")  # 同一腿：它自己的回款自己用
+        sec, sent = self.ctx.last_target_value
+        self.assertEqual(sec, "159915.XSHE")
+        self.assertGreaterEqual(sent, 20000.0,
+                                "容器下发的额度应当补上当天回款，而不是被夹成 1500 的零头")
+        self.assertGreater(sum(msf._ctx.sell_proceeds.values()), 0.0,
+                           "回款是当天累计值，用完不清零（跨日才清）")
+
+    def test_sell_proceeds_reset_on_new_day(self):
+        """跨日清零：T+0 回款只当天用于买入夹紧。"""
+        msf.msf_buy("510300.XSHG", 40000, "S2")
+        msf.msf_close("510300.XSHG")
+        self.assertGreater(sum(msf._ctx.sell_proceeds.values()), 0.0)
+        import datetime
+        self.ctx.current_dt = datetime.datetime(2026, 1, 7, 9, 30)
+        msf.msf_ask("S1")  # 任意 API 入口都会触发 _ensure
+        self.assertEqual(msf._ctx.sell_proceeds, {}, "换日后应当清零")
 
     def test_auto_preempt_on_buy(self):
         """S1(pri 2) 买 S2(pri 1) 已持有的标的：容器先抢 S2 再买，S2 当天被 detain。

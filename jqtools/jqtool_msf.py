@@ -329,6 +329,26 @@ def _order_filled(order) -> float:
     return float(getattr(order, "filled", 0) or 0)
 
 
+def _order_price(order) -> float:
+    """订单成交均价；取不到或有单无价时返回 0。"""
+    if order is None:
+        return 0.0
+    try:
+        return float(getattr(order, "price", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _reset_proceeds_if_new_day() -> None:
+    """跨日清零当天卖出回款（T+0 回款只在当天用于买入夹紧）。"""
+    day = _today_str()
+    if not day:
+        return
+    if _ctx.proceeds_day != day:
+        _ctx.proceeds_day = day
+        _ctx.sell_proceeds = {}
+
+
 # ============================================================
 # 运行时状态（模块级单例；聚宽策略每进程单线程，无需锁）
 # ============================================================
@@ -363,6 +383,12 @@ class _MsfContext:
         # 按天自动失效（读时比日期），不写清理任务；随配置一起持久化 ——
         # 模拟盘每天重启，标记丢了，被抢的腿当天会重新跑起来。
         self.detain: Dict[str, Dict[str, Any]] = {}
+        # 本 bar 卖出回款：同一 bar 内「先卖后买」时，引擎的 available_cash
+        # 未必已经反映卖出所得（2026-11-28 实测：2021-11-01 宏观调仓换出 159949
+        # 后买第二个标的，available_cash 只剩 1547.80，40% 仓位被迫变成现金，
+        # 一直闲置到下次调仓）。这里把当天卖出的成交金额记下来，买入夹紧时补上。
+        self.sell_proceeds: Dict[str, float] = {}
+        self.proceeds_day = ""
         self.initialized = False
 
     def reset_config(self):
@@ -776,6 +802,7 @@ def _ensure(context=None) -> None:
     """每次 API 入口的轻量对齐：剔除已清空持仓 + 收养无主持仓。"""
     if context is not None and _ctx.context is not context:
         _bind_context(context)
+    _reset_proceeds_if_new_day()
     if not _ctx.accounts:
         return
     live = _positions()
@@ -1571,11 +1598,17 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
             _log("warn", f"[冲突] {security} 已归属 {owner}，拒绝 {sid} 买入")
             return None
 
-    grant = min(float(value), _usable(sid))
+    # 同一 bar 内刚卖出的回款可能还没落进 portfolio（total_value 与
+    # available_cash 都还停在卖出前），这里用本腿当天累计回款补上，否则
+    # 同一轮调仓里第二个标的的额度会被夹成零头（2021-11-01 宏观调仓实测：
+    # 换出 159949 后买 512890 只拿到 1547.80 元，40% 仓位变现金闲置 4 个月）。
+    # 补多了也只是 grant 偏大，真实成交由引擎按现金截断，不会真的超买。
+    proceeds = float(_ctx.sell_proceeds.get(sid, 0.0))
+    grant = min(float(value), _usable(sid) + proceeds)
     # 再夹一次可用现金：抢占卖出后回款可能还没到账，且其他腿的占用只有引擎知道。
     # 不夹的话 ``grant`` 只是「理论上限」，日志与 ``_register_owner`` 会按一个
     # 买不起的金额记账（成交由引擎按现金截断，口径与日志对不上）。
-    cash = _available_cash()
+    cash = _available_cash() + sum(float(v) for v in _ctx.sell_proceeds.values())
     if cash > 0:
         grant = min(grant, cash)
     if incremental:
@@ -1620,10 +1653,13 @@ def msf_buy_amount(security: Any, amount: float, sid: str, style: Any = None,
 def msf_sell(security: Any, value: float = 0.0, style: Any = None):
     """目标市值卖出；``value=0`` 等价全平（并清归属）。"""
     _ensure(_ctx.context)
+    sid = _ctx.owner.get(security)
     order = _order_target_value(security, float(value), style)
     filled = abs(_order_filled(order))
+    if filled > 0 and sid:
+        # 记在本腿名下：同一 bar 内它再买入时，这笔回款算它的可用额度。
+        _ctx.sell_proceeds[sid] = float(_ctx.sell_proceeds.get(sid, 0.0)) + filled * _order_price(order)
     remaining = _pos_amount(security)
-    sid = _ctx.owner.get(security)
     if sid and filled > 0 and remaining <= 0:
         _unregister_owner(security)
     elif sid and filled > 0:
