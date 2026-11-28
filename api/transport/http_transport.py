@@ -1268,28 +1268,81 @@ class HttpTransport:
         return ok
 
     def _run_reading(self, tasks: dict) -> bool:
-        """阅读文章领积分：post_view 已完成才跳过；缺失或未完成则浏览后领取"""
+        """阅读文章领积分：先真实浏览一篇文章，再领取。
+
+        浏览器实测（2026-11-28）：必须打开文章**详情页**，前端会发
+        ``POST /community/post/postView`` 上报，服务端才把 `post_view`
+        置为已完成；只打开社区列表页不会有任何效果。上报失败时不发
+        领取请求——那必然被拒，还平白多一条可疑流量。
+        """
         if not self._task_pending(tasks, "post_view"):
             return True
-        self._browse_community_article()
+        if not self._browse_community_article():
+            self._log.info("[HttpTransport] 未能上报文章浏览，跳过阅读领积分")
+            return False
         ok, msg = self._claim_credits("post_view")
         if not ok:
             self._log.warning(f"[HttpTransport] 阅读领积分失败: {msg}")
         return ok
 
-    def _browse_community_article(self) -> None:
-        """模拟浏览一篇社区文章（列表 → 详情 → 停留阅读）"""
+    def _browse_community_article(self) -> bool:
+        """真实浏览一篇社区文章：列表 → 详情页 → 上报 postView。
+
+        浏览器实测（2026-11-28）的完整动作与请求::
+
+            GET  /community/post/listV2?limit=20&page=1&cate=3&type=isNew
+            GET  /view/community/detail/<postId>
+            POST /community/post/postView
+                 appKey=<getToken> & appSecret=<三段重排 md5> & postId=<postId>
+            → taskList 出现 post_view:{"status":0}（已完成，待领取）
+
+        Returns:
+            是否成功上报浏览。False 时调用方不应再发领取请求。
+        """
         try:
-            html = self._http.get_text("/view/community/list?listType=1")
-            post_ids = re.findall(r"/view/community/detail/(\d+)", html or "")
-            if post_ids:
-                post_id = random.choice(post_ids)
-                time.sleep(random.uniform(0.6, 1.4))
-                self._http.get_text(f"/view/community/detail/{post_id}")
-            # 真实阅读停留（浏览器版同样要滚动停留十几秒才能领取）
+            raw = self._http.get(
+                "/community/post/listV2?limit=20&page=1&cate=3&type=isNew",
+                _accept_kind="axios",
+                headers={"Referer": f"{self._http.api_base}/view/community/list?listType=1"},
+            )
+            posts = ((raw or {}).get("data") or {}).get("list") or []
+            post_ids = [str(p.get("postId")) for p in posts if p.get("postId")]
+            if not post_ids:
+                # 退化路径：列表 API 结构变了就从列表页 HTML 里抽
+                html = self._http.get_text("/view/community/list?listType=1")
+                post_ids = re.findall(r"community/detail/([0-9a-f]{32})", html or "")
+            if not post_ids:
+                self._log.info("[HttpTransport] 未找到可浏览的社区文章")
+                return False
+
+            post_id = random.choice(post_ids[:10])
+            detail = f"/view/community/detail/{post_id}"
+            self._http.get_text(detail)
+            time.sleep(random.uniform(1.0, 2.4))
+
+            token = self._fetch_credit_token()
+            if not token:
+                return False
+            resp = self._http.post(
+                "/community/post/postView",
+                data={
+                    "appKey": token,
+                    "appSecret": self._derive_app_secret(token),
+                    "postId": post_id,
+                },
+                _accept_kind="axios",
+                headers={"Referer": f"{self._http.api_base}{detail}"},
+            )
+            code = str((resp or {}).get("code") or "")
+            if code not in ("00000", "0"):
+                self._log.info(f"[HttpTransport] 上报文章浏览未成功（code={code}）")
+                return False
+            # 真实阅读停留：浏览器版同样要停留十几秒
             time.sleep(random.uniform(10.0, 16.0))
+            return True
         except (ApiError, NetworkError) as e:
-            self._log.info(f"[HttpTransport] 浏览社区文章失败（不影响领取尝试）: {e}")
+            self._log.info(f"[HttpTransport] 浏览社区文章失败: {e}")
+            return False
 
     @staticmethod
     def _credit_result(resp: Any) -> tuple[bool, str]:

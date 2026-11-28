@@ -97,6 +97,25 @@ POST /credits/task/receiveCredits
    必须视为「未签到」，不能视为「已完成」（早期实现据此谎报"签到已完成"）。
    重复签到返回 `{"code":"20000","msg":"今日已签到!"}`，属业务结果而非失败。
 
+#### 阅读积分协议（2026-11-28 浏览器实测）
+
+点「浏览社区文章 → 去看看」**只打开社区列表页，不产生任何任务状态**——这也是早期实现
+"浏览完仍领不到积分"的原因。真正生效的是打开一篇文章的详情页：
+
+```
+GET  /community/post/listV2?limit=20&page=1&cate=3&type=isNew   → data.list[].postId
+GET  /view/community/detail/<postId>
+POST /community/post/postView
+     appKey=<getToken 返回的 token>&appSecret=<三段重排 md5>&postId=<postId>
+  → {"code":"00000"}
+```
+
+上报成功后 `getTaskInfo` 才出现 `post_view:{"status":0,"expireInfo":{"date":"...","count":"1"}}`
+（已完成、待领取），卡片按钮变为「立即领取」。领取走与签到相同的接口：
+`receiveCredits {appKey, appSecret, ruleKey:"post_view", valideCode}`。
+
+实现要点：**上报失败就不要发领取请求**——那必然被拒，还平白多一条可疑流量。
+
 ### 修改名单
 
 ```python

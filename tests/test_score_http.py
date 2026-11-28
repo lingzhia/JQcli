@@ -186,6 +186,35 @@ def test_run_score_task_reports_missing_dependencies(monkeypatch):
     assert "opencv" in result.error
 
 
+def test_browse_reports_post_view():
+    """浏览文章必须上报 postView，否则服务端不会把 post_view 置为已完成"""
+    api = _FakeApi(
+        {
+            "/community/post/listV2?limit=20&page=1&cate=3&type=isNew": {
+                "code": "00000",
+                "data": {"list": [{"postId": "a" * 32}, {"postId": "b" * 32}]},
+            },
+            "/user/account/getToken": {"code": "00000", "data": {"token": "k" * 64}},
+            "/community/post/postView": {"code": "00000", "data": []},
+        }
+    )
+    t = _transport(api)
+    assert t._browse_community_article() is True
+    body = [c[2].get("data") for c in api.calls if c[1] == "/community/post/postView"][0]
+    assert set(body) >= {"appKey", "appSecret", "postId"}
+    assert body["appKey"] == "k" * 64
+    assert body["postId"] in ("a" * 32, "b" * 32)
+
+
+def test_run_reading_skips_claim_when_browse_fails(monkeypatch):
+    """上报失败时不能发领取请求：必然被拒，还多一条可疑流量"""
+    api = _FakeApi({})
+    t = _transport(api)
+    monkeypatch.setattr(t, "_browse_community_article", lambda: False)
+    assert t._run_reading({}) is False
+    assert not [c for c in api.calls if c[1] == "/credits/task/receiveCredits"]
+
+
 def test_run_score_task_full_flow(monkeypatch):
     """签到 + 阅读全流程：先建页面上下文，再读任务，最后领取"""
     from core import slider
@@ -204,7 +233,7 @@ def test_run_score_task_full_flow(monkeypatch):
         }
     )
     t = _transport(api)
-    monkeypatch.setattr(t, "_browse_community_article", lambda: None)
+    monkeypatch.setattr(t, "_browse_community_article", lambda: True)
     result = t.run_score_task()
     assert result.success is True
     assert result.data.checkin_done is True

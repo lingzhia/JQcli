@@ -32,6 +32,7 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 - `login` **不在**白名单里，但 HTTP 登录已能自己解滑块：服务端返回 `105`（登录次数过多）时自动取验证码、模板匹配定位缺口、带 `valideCode` 重放，全过程不开浏览器。只有连续求解失败时才需要 `jqcli --browser auth login` 手动兜底。
 - `score` 不再需要浏览器：HTTP 路径会先访问积分页建立上下文，读 `getTaskInfo` 判断签到/阅读是否已完成，领奖走 `receiveCredits`（`appKey` + `appSecret` + 滑块 `valideCode`）。
   注意签到状态以 `taskList.login.status == 1` 为准——**未签到时 `login` 键根本不存在**，不能当作"已完成"。
+  阅读任务会先打开一篇文章详情页并上报 `postView`（只打开社区列表页无效），上报失败则不发领取请求。
 
 ### 核心功能
 
