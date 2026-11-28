@@ -1525,6 +1525,31 @@ def msf_owner(security: Any) -> Optional[str]:
 # ============================================================
 # 公开 API · 下单
 # ============================================================
+def _auto_preempt(sid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """买入前的自动抢占：清掉所有「优先级严格更低且处于占用」的腿。
+
+    容器代策略做的动作 —— 策略只发买入信号，不关心谁占着资金，也不关心怎么清。
+    同级不抢（同级并行靠虚拟账本各记各的）；更高优先级本来就会在 ``msf_ask`` 处挡住。
+    清不掉（停牌 / 涨停）时照记 ``detain``，残留由 ``_usable`` 按实际现金夹紧，不重试。
+    """
+    me = _acc(sid)
+    if me is None:
+        return {}
+    my_pri = int(me.get("priority", 0))
+    day = _today_str()
+    targets = []
+    for other, acc in list(_ctx.accounts.items()):
+        if other == sid or not acc.get("enabled", True):
+            continue
+        if int(acc.get("priority", 0)) >= my_pri:
+            continue
+        if _occupied_reasons(other, day):
+            targets.append(other)
+    if not targets:
+        return {}
+    return msf_preempt(sid, targets=targets, reason="高优先级买入", clear_reserve=True)
+
+
 def _open(security: Any, value: float, sid: str, style: Any = None,
           incremental: bool = False, phantom: bool = False, price: Optional[float] = None):
     """买入收口：额度夹紧 + 归属登记。incremental=True 用 order_value（增量金额）。"""
@@ -1537,10 +1562,9 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
     if not acc.get("enabled", True):
         _log("warn", f"[容器] sid={sid} 已禁用，拒绝买入 {security}")
         return None
-    # 注意：这里**不做**抢占。抢占必须由策略在独立时点调 msf_preempt 完成 ——
-    # 聚宽里同一根 bar 内「卖 ETF → 买股票」拿不到钱（2026-10-30 实测），
-    # 在下单同一刻清场会导致清完仍然买不进（2026-11-27 全区间实测：+8.39% / 回撤 69.77%，
-    # 同一份代码在把抢占挪到前一根 bar 后恢复正常）。
+    # 2026-11-28：抢占内建在这里 —— 策略只喊买入，谁占着资金由容器清。
+    # 放在归属冲突检查之前：被抢标的的 owner 要先释放，否则会误判 [冲突]。
+    _auto_preempt(sid)
     if not _ctx.allow_shared:
         owner = _ctx.owner.get(security)
         if owner is not None and owner != sid:

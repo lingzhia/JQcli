@@ -81,6 +81,8 @@ def _patch_order(ctx):
 class TestJqtoolMsf(unittest.TestCase):
     def setUp(self):
         self.ctx = FakeContext(100000)
+        import datetime
+        self.ctx.current_dt = datetime.datetime(2026, 1, 6, 9, 30)
         _patch_order(self.ctx)
         msf._ctx.reset_config()
         msf.msf_init(
@@ -104,16 +106,34 @@ class TestJqtoolMsf(unittest.TestCase):
         self.assertGreater(msf.msf_used("S2"), 0)
         self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S2")
 
-    def test_conflict(self):
-        """同一标的不许被两条腿同时持有，且**容器不会自动抢占**。
+    def test_auto_preempt_on_buy(self):
+        """S1(pri 2) 买 S2(pri 1) 已持有的标的：容器先抢 S2 再买，S2 当天被 detain。
 
-        抢占必须由策略在独立时点显式调 msf_preempt —— 聚宽同一根 bar 内
-        「卖 ETF → 买股票」拿不到钱，在下单同一刻清场等于白清（2026-11-27 实测）。
+        2026-11-28 起抢占内建进 msf_buy —— 策略只发买入信号，不关心谁占着资金。
         """
         msf.msf_buy("510300.XSHG", 40000, "S2")
+        self.assertTrue(msf.msf_occupied("S2"))
         o = msf.msf_buy("510300.XSHG", 30000, "S1")
-        self.assertIsNone(o, "容器不做自动抢占，标的已归属别腿时直接拒买")
-        self.assertEqual(msf._ctx.owner.get("510300.XSHG"), "S2")
+        self.assertIsNotNone(o, "容器应当先抢占 S2 再买成功")
+        self.assertFalse(msf.msf_occupied("S2"), "S2 被抢后不应再有持仓")
+        self.assertTrue(msf.msf_occupied("S1"))
+        ask = msf.msf_ask("S2")
+        self.assertFalse(ask["run"])
+        self.assertIn("S1", str(ask["detained"]))
+
+    def test_same_priority_not_preempted(self):
+        """同级不抢：两条腿同优先级时，先买的那条不会被后来者清掉。"""
+        msf._ctx.reset_config()
+        msf.msf_init(
+            self.ctx,
+            register=[{"sid": "S2", "ratio": 0.5, "priority": 1},
+                      {"sid": "S1", "ratio": 0.5, "priority": 1}],
+            allow_shared=False,
+        )
+        msf.msf_buy("510300.XSHG", 40000, "S2")
+        before = list(msf.msf_holdings("S2"))
+        msf.msf_buy("159915.XSHE", 10000, "S1")
+        self.assertEqual(before, list(msf.msf_holdings("S2")), "同级腿的持仓不该被清")
 
     def test_same_priority_conflict(self):
         """同级腿不抢占：同一标的已被同级占用时，另一条腿的买入被拒。"""
