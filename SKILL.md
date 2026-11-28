@@ -148,7 +148,7 @@ for code, pos in positions.items():
 | 研究环境 | `jqcli research <子命令>` |
 | 社区浏览/克隆 | `jqcli community {latest\|detail\|clone-strategy}` |
 | 账号管理 | `jqcli auth <子命令>` |
-| 模式选择（顶层） | `--http` / `--browser`（等价 `--cdp`）/ `--agent` / `--trace-network` |
+| 模式选择（顶层） | `--http` / `--cdp`（默认）/ `--browser`（同 `--cdp`）/ `--trace-network` |
 
 ### 积分任务
 

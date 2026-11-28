@@ -132,66 +132,48 @@ def _hint_setup_if_needed(args) -> None:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="聚宽（JoinQuant）平台 CLI。覆盖积分任务 / 账号认证 / 策略 CRUD / 一键回测 / 研究环境 / 社区浏览 / 配置管理。",
+        prog="jqcli",
+        add_help=False,
+        description="聚宽（JoinQuant）平台 CLI：积分任务、策略管理与回测、研究环境、社区。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""常用示例：
-  jqcli score                              # 执行每日积分任务
-  jqcli config list                        # 查看全部配置项
-  jqcli config set jqtools.feishu true     # 开启某功能（如飞书告警）
-  jqcli auth status                        # 检查当前登录状态
-  jqcli strategies list                    # 列出所有策略
-  jqcli strategies run my_strategy         # 运行策略回测
-  jqcli strategies history                 # 查看回测历史
-  jqcli research list                      # 列出研究环境文件
-  jqcli research show README.md            # 查看研究环境文件内容
-  jqcli backtest path/to/strategy.py       # 一键回测本地策略
+        epilog="""示例:
+  jqcli setup                    初始化配置、登录与自检（幂等）
+  jqcli score                    执行每日积分任务
+  jqcli backtest strategy.py     一键回测本地策略
 
-详细文档见 docs/USAGE.md；设计方案见 designs/；混合模式调度规则见 designs/05-dispatch.md。
+子命令用法: jqcli <command> --help；完整文档见 docs/USAGE.md。
 """,
     )
+    parser.usage = "jqcli [选项] <命令> [参数]"
+    parser._positionals.title = "命令"
+    parser._optionals.title = "选项"
 
-    # 顶层 options 按用途分 4 组,跟子命令的「全局选项」一致风格
+    parser.add_argument("-h", "--help", action="help", help="显示帮助并退出")
+
+    # 顶层 options 按用途分组,跟子命令的「全局选项」一致风格
     account_group = parser.add_argument_group("账号")
     account_group.add_argument(
-        "--account",
-        help="临时指定账号（不改默认账号配置），支持索引/名称/手机号，如 1/account2/15500000000"
-             "（注意：必须在子命令之前，例如 'jqcli --account 1 strategies list'）",
+        "--account", metavar="N",
+        help="临时指定账号（索引/名称/手机号），必须放在命令之前",
     )
 
-    mode_group = parser.add_argument_group("模式选择")
-    mode_group.add_argument(
-        "--http", action="store_true",
-        help="使用 HTTP 模式（失败直接返回，不 fallback）",
-    )
-    mode_group.add_argument(
-        "--cdp", action="store_true",
-        help="使用 CDP 模式（默认，复用本地 Chrome）",
-    )
-    mode_group.add_argument(
-        "--browser", action="store_true",
-        help="使用浏览器模式（等价于 --cdp）",
-    )
-    mode_group.add_argument(
-        "--trace-network", action="store_true",
-        help="录制浏览器模式下的网络请求到 JQCLI/traces/*.har(可用于排查 HTTP 实现)",
+    mode_group = parser.add_argument_group("模式")
+    mode_group.add_argument("--http", action="store_true", help="强制 HTTP 模式（失败直接返回）")
+    mode_group.add_argument("--cdp", action="store_true", help="强制浏览器模式（默认，复用本地 Chrome）")
+    mode_group.add_argument("--browser", action="store_true", help="同 --cdp（保留兼容）")
+    mode_group.add_argument("--trace-network", action="store_true", help="录制浏览器网络请求到 traces/*.har")
+
+    output_group = parser.add_argument_group("输出")
+    output_group.add_argument("--debug", action="store_true", help="调试模式（保存截图）")
+    output_group.add_argument("--json", action="store_true", help="以 JSON 输出（脚本/Agent 友好）")
+
+    advanced_group = parser.add_argument_group("高级")
+    advanced_group.add_argument(
+        "--cookies-file", metavar="FILE", default=None,
+        help="指定 cookies 文件（默认 joinquant_cookies.json）",
     )
 
-    output_group = parser.add_argument_group("输出控制")
-    output_group.add_argument(
-        "--debug", action="store_true", help="开启调试模式（保存截图）",
-    )
-    output_group.add_argument(
-        "--json", action="store_true", help="JSON 格式输出（AI Agent 推荐）",
-    )
-
-    internal_group = parser.add_argument_group("内部")
-    internal_group.add_argument(
-        "--cookies-file",
-        default=None,
-        help="cookies 文件路径（默认 joinquant_cookies.json）",
-    )
-
-    subparsers = parser.add_subparsers(dest="command", help="子命令")
+    subparsers = parser.add_subparsers(dest="command", metavar="<命令>", prog="jqcli")
 
     def _add_global_flags(p):
         """给子解析器添加全局 flags(仅限非 mode 相关的;mode 相关 flag 在顶层定义,避免 argparse 重复定义冲突)
@@ -201,6 +183,8 @@ def main():
 
         注意:--account 不在此处定义,只在顶层 parser 定义,详见顶层 parser 注释。
         """
+        p._positionals.title = "参数"
+        p._optionals.title = "选项"
         global_group = p.add_argument_group("全局选项")
         global_group.add_argument("--debug", action="store_true", help="开启调试模式（保存截图）")
         global_group.add_argument("--json", action="store_true", help="JSON 格式输出")
@@ -211,7 +195,7 @@ def main():
 
     # setup（放在最前：第一次使用的人应该先看到它）
     setup_parser = subparsers.add_parser(
-        "setup", help="初始化：配置账号与自定义库、登录并自检",
+        "setup", help="初始化配置、登录与自检",
         description="一次性把用起来必需的东西配好：检查环境依赖、生成配置、"
                     "写入账号、登录、跑一遍功能自检。重复执行是安全的（幂等）。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -315,7 +299,7 @@ Agent / CI（一次性配齐，不提问）：
 
     # score
     score_parser = subparsers.add_parser(
-        "score", help="执行积分任务（签到+阅读）",
+        "score", help="执行积分任务（签到 + 阅读）",
         description="每日积分任务：自动签到 + 阅读文章领取积分。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
@@ -453,7 +437,7 @@ Agent / CI（一次性配齐，不提问）：
 
     # auth
     auth_parser = subparsers.add_parser(
-        "auth", help="认证管理",
+        "auth", help="账号认证与切换",
         description="账号认证、登录态管理、cookie 维护。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
@@ -576,7 +560,7 @@ Agent / CI（一次性配齐，不提问）：
 
     # strategies
     strategies_parser = subparsers.add_parser(
-        "strategies", help="策略管理",
+        "strategies", help="策略管理与回测历史",
         description="聚宽策略的 CRUD、回测运行、回测历史查询。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
@@ -859,7 +843,7 @@ Agent / CI（一次性配齐，不提问）：
     # backtest — 聚宽回测管理 (跑 / 历史 / 解析 / 列表)
     backtest_parser = subparsers.add_parser(
         "backtest",
-        help="聚宽回测: 一键跑 / 本地历史 / 日志解析 / 平台回测列表",
+        help="一键回测本地策略",
         usage="jqcli backtest [command_or_file] [args ...]\n\n"
               "      command_or_file 是本地策略文件路径、或子命令关键字 (run / history / parse / all)。\n"
               "      `jqcli backtest run <file>` 跟 `jqcli backtest <file>` 完全等价。\n"
@@ -944,7 +928,7 @@ Agent / CI（一次性配齐，不提问）：
 
     # community
     community_parser = subparsers.add_parser(
-        "community", help="社区功能",
+        "community", help="社区浏览",
         description="浏览聚宽社区帖子、查看详情、克隆策略。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
@@ -1036,7 +1020,7 @@ Agent / CI（一次性配齐，不提问）：
 
     # research
     research_parser = subparsers.add_parser(
-        "research", help="研究环境文件操作",
+        "research", help="研究环境文件",
         description="聚宽研究环境的文件 CRUD（list/show/create/rename/download/upload/delete）。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
@@ -1148,6 +1132,11 @@ Agent / CI（一次性配齐，不提问）：
     r_upload.add_argument("local_path", help="本地文件路径")
     _add_global_flags(r_upload)
     r_upload.set_defaults(func=run_research_upload)
+
+    # 父级子命令 parser 也统一中文分组标题
+    for _p in (auth_parser, strategies_parser, community_parser, research_parser):
+        _p._positionals.title = "参数"
+        _p._optionals.title = "选项"
 
     args = parser.parse_args()
 
