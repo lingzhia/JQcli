@@ -282,6 +282,7 @@ CLI 命令分为**纯本地命令**和**网络相关命令**两类：
 | `backtest parse <log-file>` | 解析本地日志（提取 [交易] + [盘后]） |
 | `backtest parse trades <log-file>` | 只解析交易记录 |
 | `backtest parse holdings <log-file>` | 只解析每日持仓 |
+| `config [list\|get\|set\|unset\|edit\|path]` | 查看/修改全部配置项（不联网、无需登录） |
 
 #### 网络相关命令
 
@@ -333,6 +334,27 @@ jqcli setup --check         # 体检里会显示各功能开关与配置是否�
 jqcli setup --no-jqtools    # 完全跳过 jqtools
 jqcli setup --no-jqtools-upload   # 只存配置，不上传库
 ```
+
+### 4.0.2 配置管理（config）
+
+`setup` 负责一次性初始化，`config` 负责日常改配置：不发网络请求、不需要登录。
+
+```bash
+jqcli config                                   # 列出全部配置项（敏感值脱敏）
+jqcli config list --json --verbose             # 结构化 + 每项用途说明
+jqcli config get jqtools.feishu                # 查看单项
+jqcli config set jqtools.feishu true           # 布尔项接受 true/false/yes/no/1/0
+jqcli config set jqtools.trade_bridge_vendor qmt  # 只能 qmt/mini/ths/zx
+jqcli config set paths.hk_img_path img/hk.png
+jqcli config set account_0.name 主力           # 账号字段形如 account_N.<field>
+jqcli config unset jqtools.feishu_app_secret   # 删除该键，恢复默认值
+jqcli config edit                              # 交互逐项编辑，未开启功能自动跳过
+jqcli config path                              # 配置文件路径、是否存在、权限
+```
+
+键统一写成 `section.option`，覆盖 `[settings]`、`[paths]`、`[transport]`（预留项）、
+`[jqtools]`、`[account_N]` 全部配置。敏感项默认脱敏，`--show-secrets` 才显示明文。
+校验失败退出码为 1；账号字段不支持 `unset`（清空账号用 `jqcli auth delete`）。
 
 ### 4.1 积分任务
 

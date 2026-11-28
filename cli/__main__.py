@@ -64,6 +64,10 @@ from cli.commands.auth import (
     run_auth_status, run_auth_update, run_auth_login, run_auth_logout,
     run_auth_list, run_auth_add, run_auth_switch, run_auth_delete, run_auth_rename,
 )
+from cli.commands.config import (
+    run_config_list, run_config_get, run_config_set,
+    run_config_unset, run_config_edit, run_config_path,
+)
 from cli.commands.setup import run_setup_command
 
 
@@ -113,7 +117,7 @@ def _hint_setup_if_needed(args) -> None:
     只往 stderr 打一行，不改变任何命令原有的成功/失败行为，也不污染
     ``--json`` 的 stdout。
     """
-    if getattr(args, "command", "") in ("setup", "auth"):
+    if getattr(args, "command", "") in ("setup", "auth", "config"):
         return
     try:
         from core import config as _config
@@ -333,6 +337,117 @@ Agent / CI（一次性配齐，不提问）：
     )
     _add_global_flags(query_parser)
     query_parser.set_defaults(func=run_query)
+
+    # config（配置项查看与编辑：不创建 client、不发网络请求、无需登录）
+    config_parser = subparsers.add_parser(
+        "config", help="查看/修改配置项（无需登录）",
+        description="查看和编辑 ~/.jqcli/config.ini 的全部配置项。键统一写成 "
+                    "section.option，例如 settings.active_index、jqtools.feishu、"
+                    "account_0.username。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config                                   # 列出全部配置项（敏感值脱敏）
+  jqcli config get jqtools.feishu                # 查看单项
+  jqcli config set jqtools.feishu true           # 开启飞书告警
+  jqcli config set paths.hk_img_path img/hk.png  # 改验证码图片路径
+  jqcli config set account_0.username 15500000000
+  jqcli config unset jqtools.feishu_app_secret   # 删除该键，恢复默认
+  jqcli config edit                              # 交互逐项编辑
+  jqcli config path                              # 配置文件路径与权限
+
+敏感值默认脱敏显示，加 --show-secrets 查看明文。
+""",
+    )
+    config_parser.add_argument("--show-secrets", action="store_true", help="显示敏感值明文")
+    config_parser.add_argument("--verbose", action="store_true", help="附加每项的用途说明")
+    _add_global_flags(config_parser)
+    config_sub = config_parser.add_subparsers(dest="config_action")
+    config_parser.set_defaults(func=run_config_list)
+
+    config_list = config_sub.add_parser(
+        "list", help="列出全部配置项",
+        description="按分组列出全部配置项；未设置的项显示默认值，敏感值脱敏。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config list                 # 人类可读
+  jqcli config list --json          # 结构化输出（脚本用）
+  jqcli config list --show-secrets  # 显示明文
+""",
+    )
+    config_list.add_argument("--show-secrets", action="store_true", help="显示敏感值明文")
+    config_list.add_argument("--verbose", action="store_true", help="附加每项的用途说明")
+    _add_global_flags(config_list)
+    config_list.set_defaults(func=run_config_list)
+
+    config_get = config_sub.add_parser(
+        "get", help="查看单个配置项",
+        description="查看单个配置项的当前值；未设置时回退默认值并注明。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config get settings.active_index
+  jqcli config get jqtools.feishu --json
+""",
+    )
+    config_get.add_argument("key", help="配置键，形如 section.option")
+    config_get.add_argument("--show-secrets", action="store_true", help="显示敏感值明文")
+    _add_global_flags(config_get)
+    config_get.set_defaults(func=run_config_get)
+
+    config_set = config_sub.add_parser(
+        "set", help="修改单个配置项",
+        description="校验后写入单个配置项。布尔项接受 true/false/yes/no/1/0；"
+                    "交易桥类型只能填 qmt/mini/ths/zx。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config set jqtools.trade_bridge true
+  jqcli config set jqtools.trade_bridge_vendor qmt
+  jqcli config set settings.max_verification_attempts 8
+""",
+    )
+    config_set.add_argument("key", help="配置键，形如 section.option")
+    config_set.add_argument("value", help="新值")
+    config_set.add_argument("--show-secrets", action="store_true", help="回显时显示明文")
+    _add_global_flags(config_set)
+    config_set.set_defaults(func=run_config_set)
+
+    config_unset = config_sub.add_parser(
+        "unset", help="删除单个配置项（恢复默认）",
+        description="删除配置项，让它回到代码里的默认值。账号字段不支持 unset。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config unset jqtools.feishu_app_secret
+""",
+    )
+    config_unset.add_argument("key", help="配置键，形如 section.option")
+    _add_global_flags(config_unset)
+    config_unset.set_defaults(func=run_config_unset)
+
+    config_edit = config_sub.add_parser(
+        "edit", help="交互逐项编辑",
+        description="逐项提示当前值，回车跳过，输入新值即修改；退出时一次写入。"
+                    "账号字段请用 jqcli auth 或 jqcli config set 修改。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config edit                 # 逐项编辑
+  jqcli config edit --show-secrets  # 敏感项显示明文
+""",
+    )
+    config_edit.add_argument("--show-secrets", action="store_true", help="敏感项显示明文")
+    config_edit.add_argument("--all", action="store_true", help="未开启功能的配置项也强制编辑")
+    _add_global_flags(config_edit)
+    config_edit.set_defaults(func=run_config_edit)
+
+    config_path = config_sub.add_parser(
+        "path", help="显示配置文件路径",
+        description="显示当前配置文件路径、是否存在、权限。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli config path
+  jqcli config path --json
+""",
+    )
+    _add_global_flags(config_path)
+    config_path.set_defaults(func=run_config_path)
 
     # auth
     auth_parser = subparsers.add_parser(

@@ -205,6 +205,21 @@ def write_accounts_config(
     return path
 
 
+def write_config(config: configparser.ConfigParser) -> str:
+    """把整份配置写回 ``~/.jqcli/config.ini``，返回配置路径。
+
+    与 :func:`write_accounts_config` 的分工：后者负责账号段的增删与
+    ``active_index``，本函数只落盘，供 ``jqcli config set/unset`` 等
+    单键修改复用，不触碰账号结构。
+    """
+    path = config_path()
+    paths.ensure(paths.user_dir())
+    with open(path, "w", encoding="utf-8") as f:
+        config.write(f)
+    restrict_permissions(path)
+    return path
+
+
 def find_next_available_index(accounts: list[dict]) -> int:
     """返回最小的空闲账号索引。"""
     used = {a["index"] for a in accounts}

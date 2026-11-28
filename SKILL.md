@@ -157,6 +157,21 @@ jqcli score              # 执行积分任务（签到 + 阅读文章）
 jqcli query             # 查询当前积分
 ```
 
+### 配置管理
+
+```bash
+jqcli config                                  # 列出全部配置项（敏感值脱敏）
+jqcli config get jqtools.feishu               # 查看单项
+jqcli config set jqtools.feishu true          # 修改单项（按功能开关）
+jqcli config set account_0.username 15500000000
+jqcli config unset jqtools.feishu_app_secret  # 删除该键，回到默认值
+jqcli config edit                             # 交互逐项编辑（未开启功能自动跳过）
+jqcli config path                             # 配置文件路径与权限
+```
+
+键统一写成 `section.option`（`settings.active_index`、`jqtools.trade_bridge_vendor`、
+`account_0.username`）。`config` 不联网、不需要登录；批量初始化仍用 `jqcli setup`。
+
 ### 登录
 
 ```bash

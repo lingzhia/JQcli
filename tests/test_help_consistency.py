@@ -8,12 +8,16 @@
 
 import os
 import subprocess
+import sys
 
 import pytest
 
-# 用 jqcli 二进制 (不是 python -m cli),避开 runpy 关于 cli.__main__ 的 RuntimeWarning
-# 注意:需要 JQCLI 仓库已 `pip install -e .` 或 PATH 里有 jqcli
-JQCLI_BIN = "/opt/homebrew/Caskroom/miniconda/base/bin/jqcli"
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 优先用环境变量 JQCLI_BIN 指定的二进制；默认用当前解释器直接跑**本仓库**的 cli。
+# 不写死 pip 安装的 jqcli 路径：本机的 editable 安装可能指向另一个仓库副本，
+# 那样测到的就不是当前代码。
+JQCLI_BIN = os.environ.get("JQCLI_BIN", "")
 
 
 # 全部可解析的 jqcli 子命令路径(不含顶层,不含父层不带业务的)
@@ -21,6 +25,14 @@ JQCLI_BIN = "/opt/homebrew/Caskroom/miniconda/base/bin/jqcli"
 # 不调 _add_global_flags,故也不要求「全局选项」分组。
 SUBPATHS = [
     ["setup"],
+    # config 子命令(全部)
+    ["config"],
+    ["config", "list"],
+    ["config", "get"],
+    ["config", "set"],
+    ["config", "unset"],
+    ["config", "edit"],
+    ["config", "path"],
     ["score"],
     ["query"],
     # auth 子命令(全部)
@@ -71,11 +83,16 @@ SUBPATHS = [
 
 
 def _run_help(path):
+    if JQCLI_BIN:
+        cmd = [JQCLI_BIN, *path, "-h"]
+    else:
+        cmd = [sys.executable, "-m", "cli", *path, "-h"]
     return subprocess.run(
-        [JQCLI_BIN, *path, "-h"],
+        cmd,
         capture_output=True,
         text=True,
         timeout=15,
+        cwd=_REPO_ROOT,
         env={**os.environ, "PYTHONWARNINGS": "ignore"},
     )
 
