@@ -287,6 +287,43 @@ def resolve_library_dir() -> str:
     return os.path.join(repo_root, LIBRARY_DIRNAME)
 
 
+def plan_uploads(
+    values: dict[str, str] | None = None,
+    *,
+    library_dir: str = "",
+) -> list[dict]:
+    """算出待上传计划（纯本地、不联网）。
+
+    Returns:
+        每项 ``{"source": 本地路径, "target": 研究环境文件名,
+        "constants": {常量名: 值}, "exists": 源文件是否存在}``。
+        返回空列表表示当前没有开启任何需要上传的功能。
+    """
+    values = read_values() if values is None else values
+    libdir = library_dir or resolve_library_dir()
+    plan: list[dict] = []
+    if not any(feature_enabled(feature.id, values) for feature in FEATURES):
+        return plan
+
+    injections = build_injections(values)
+    # 只要有功能开启就传基础库（策略侧 from jqtool import * 依赖它）；飞书关闭时传原样。
+    plan.append({
+        "source": os.path.join(libdir, BASE_LIBRARY),
+        "target": BASE_LIBRARY,
+        "constants": injections.get("jqtool", {}),
+    })
+    vendor = active_vendor(values)
+    if vendor is not None:
+        plan.append({
+            "source": os.path.join(libdir, vendor.filename),
+            "target": TRADE_LIBRARY,
+            "constants": injections.get("jqtrade", {}),
+        })
+    for item in plan:
+        item["exists"] = os.path.exists(item["source"])
+    return plan
+
+
 def upload_libraries(
     client,
     values: dict[str, str] | None = None,
@@ -312,26 +349,12 @@ def upload_libraries(
         result["skipped"].append(("jqtools", f"库目录不存在: {libdir}"))
         return result
 
-    if not any(feature_enabled(feature.id, values) for feature in FEATURES):
+    plan = plan_uploads(values, library_dir=libdir)
+    if not plan:
         result["skipped"].append(("jqtools", "没有开启需要上传的功能"))
         return result
 
-    injections = build_injections(values)
-    jobs: list[tuple[str, str, dict[str, str]]] = []
-
-    # 只要有功能开启就传基础库（策略侧 from jqtool import * 依赖它）；飞书关闭时传原样。
-    jobs.append((
-        os.path.join(libdir, BASE_LIBRARY),
-        BASE_LIBRARY,
-        injections.get("jqtool", {}),
-    ))
-    vendor = active_vendor(values)
-    if vendor is not None:
-        jobs.append((
-            os.path.join(libdir, vendor.filename),
-            TRADE_LIBRARY,
-            injections.get("jqtrade", {}),
-        ))
+    jobs = [(item["source"], item["target"], item["constants"]) for item in plan]
 
     tmpdir = tempfile.mkdtemp(prefix="jqtools-upload-")
     try:
@@ -361,6 +384,64 @@ def upload_libraries(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     return result
+
+
+def ask_vendor(values: dict[str, str], ask) -> Vendor | None:
+    """问交易桥类型；回车沿用当前，答案不识别时返回 None。"""
+    current = find_vendor(values.get("trade_bridge_vendor", ""))
+    options = " / ".join(vendor.id for vendor in VENDORS)
+    text = f"  选择交易桥 [{options}]"
+    if current is not None:
+        text += f"（当前 {current.id}，回车保留）"
+    text += ": "
+    answer = ask(text)
+    if not answer:
+        return current
+    return find_vendor(answer)
+
+
+def interact(values: dict[str, str], *, ask, ask_secret) -> dict:
+    """逐功能询问开关，开启的功能再追问配置，返回更新后的 values。
+
+    供 ``setup`` 与 ``jqcli tools config`` 共用：两处都需要「先问是否开启，
+    开启了才问配置」，把流程放一处，避免文案和行为漂移。
+
+    Args:
+        values: 已有的 ``[jqtools]`` 键值。
+        ask: 普通输入函数，``ask(提示文本) -> 用户输入``。
+        ask_secret: 敏感输入函数（setup 里会关回显）。
+    """
+    for feature in FEATURES:
+        current = feature_enabled(feature.id, values)
+        hint = "Y/n" if current else "y/N"
+        answer = ask(f"是否启用「{feature.label}」功能？[{hint}]: ")
+        enabled = parse_bool(answer) if answer else current
+        values[feature.id] = "true" if enabled else "false"
+        if not enabled:
+            continue
+
+        if feature.id == "trade_bridge":
+            vendor = ask_vendor(values, ask)
+            if vendor is None:
+                values["trade_bridge"] = "false"
+                continue
+            values["trade_bridge_vendor"] = vendor.id
+            items = vendor.items
+        else:
+            items = feature.items
+
+        for item in items:
+            current_value = values.get(item.key, "") or item.default
+            text = f"  {item.label}"
+            if current_value:
+                text += f"（当前 {mask_value(item.key, current_value)}，回车保留）"
+            text += ": "
+            answer = (ask_secret if item.secret else ask)(text)
+            if answer:
+                values[item.key] = answer
+            elif current_value:
+                values[item.key] = current_value
+    return values
 
 
 def describe_status(values: dict[str, str] | None = None) -> dict:
@@ -431,3 +512,22 @@ def _secret_keys() -> frozenset:
 
 
 _SECRET_KEYS = _secret_keys()
+
+
+def _constant_to_key() -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for item in FEISHU_ITEMS:
+        mapping[item.constant_name] = item.key
+    for vendor in VENDORS:
+        for item in vendor.items:
+            mapping[item.constant_name] = item.key
+    return mapping
+
+
+def mask_constant(constant: str, value: str) -> str:
+    """按源码常量名脱敏（tools show --mask 用）。"""
+    key = _CONSTANT_TO_KEY.get(constant, "")
+    return mask_value(key, value) if key else value
+
+
+_CONSTANT_TO_KEY = _constant_to_key()

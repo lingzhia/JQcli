@@ -33,6 +33,12 @@ SUBPATHS = [
     ["config", "unset"],
     ["config", "edit"],
     ["config", "path"],
+    # tools 子命令(全部)
+    ["tools"],
+    ["tools", "check"],
+    ["tools", "show"],
+    ["tools", "config"],
+    ["tools", "upload"],
     ["score"],
     ["query"],
     # auth 子命令(全部)

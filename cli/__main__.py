@@ -64,6 +64,9 @@ from cli.commands.auth import (
     run_auth_status, run_auth_update, run_auth_login, run_auth_logout,
     run_auth_list, run_auth_add, run_auth_switch, run_auth_delete, run_auth_rename,
 )
+from cli.commands.tools import (
+    run_tools_check, run_tools_show, run_tools_config, run_tools_upload,
+)
 from cli.commands.config import (
     run_config_list, run_config_get, run_config_set,
     run_config_unset, run_config_edit, run_config_path,
@@ -117,7 +120,7 @@ def _hint_setup_if_needed(args) -> None:
     只往 stderr 打一行，不改变任何命令原有的成功/失败行为，也不污染
     ``--json`` 的 stdout。
     """
-    if getattr(args, "command", "") in ("setup", "auth", "config"):
+    if getattr(args, "command", "") in ("setup", "auth", "config", "tools"):
         return
     try:
         from core import config as _config
@@ -442,6 +445,89 @@ Agent / CI（一次性配齐，不提问）：
     config_path.set_defaults(func=run_config_path)
     for _p in (config_parser, config_list, config_get, config_set,
                config_unset, config_edit, config_path):
+        _cn_help(_p)
+
+    # tools：自定义库（检查 / 补充配置 / 注入上传）
+    tools_parser = subparsers.add_parser(
+        "tools", help="自定义库检查、配置与上传",
+        description="管理 jqtools 自定义库：体检配置完整性、补充配置、"
+                    "把带配置的库上传到聚宽研究环境。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli tools check             # 体检：功能开关/配置/库文件
+  jqcli tools show              # 预览会注入哪些常量
+  jqcli tools config            # 交互补充配置（按功能开关展开）
+  jqcli tools config --set feishu=true
+  jqcli tools upload --dry-run  # 只看会传什么，不联网
+  jqcli tools upload            # 注入配置后上传（需登录）
+""",
+    )
+    tools_parser.add_argument("--mask", action="store_true", help="隐藏敏感值（默认明文）")
+    _add_global_flags(tools_parser)
+    tools_sub = tools_parser.add_subparsers(dest="tools_action", metavar="<动作>")
+    tools_parser.set_defaults(func=run_tools_check)
+
+    tools_check = tools_sub.add_parser(
+        "check", help="检查配置与库文件是否就绪",
+        description="只读体检：功能开关、开启功能的配置是否齐全、库文件是否存在、"
+                    "将要上传哪些文件。全部就绪退出码 0，有缺口退出码 1。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli tools check          # 人类可读
+  jqcli tools check --json   # 结构化输出（脚本用）
+""",
+    )
+    _add_global_flags(tools_check)
+    tools_check.set_defaults(func=run_tools_check)
+
+    tools_show = tools_sub.add_parser(
+        "show", help="预览将注入的常量",
+        description="列出本地源文件 → 研究环境文件名，以及每个文件会被写入的常量。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli tools show             # 常量明文
+  jqcli tools show --mask      # 敏感常量打码
+  jqcli tools show --json
+""",
+    )
+    tools_show.add_argument("--mask", action="store_true", help="隐藏敏感值（默认明文）")
+    _add_global_flags(tools_show)
+    tools_show.set_defaults(func=run_tools_show)
+
+    tools_config = tools_sub.add_parser(
+        "config", help="补充自定义库配置",
+        description="按功能开关逐项补充配置：先问是否启用功能，启用的才问配置项。"
+                    "非交互环境用 --set KEY=VALUE。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli tools config                             # 交互
+  jqcli tools config --set feishu=true           # 开飞书告警
+  jqcli tools config --set feishu_app_id=cli_xxx --set feishu_app_secret=xxx
+""",
+    )
+    tools_config.add_argument(
+        "--set", action="append", dest="set_values", metavar="KEY=VALUE",
+        help="非交互写入，可重复；键可省略 jqtools. 前缀",
+    )
+    _add_global_flags(tools_config)
+    tools_config.set_defaults(func=run_tools_config)
+
+    tools_upload = tools_sub.add_parser(
+        "upload", help="注入配置并上传到研究环境",
+        description="读取 [jqtools] 配置、注入常量、上传到聚宽研究环境根目录（同名覆盖）。"
+                    "需要登录；--dry-run 只打印计划。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli tools upload --dry-run   # 不联网，只看会传什么
+  jqcli tools upload             # 真上传（需登录）
+""",
+    )
+    tools_upload.add_argument("--dry-run", action="store_true", dest="dry_run",
+                              help="只打印上传计划，不联网")
+    _add_global_flags(tools_upload)
+    tools_upload.set_defaults(func=run_tools_upload)
+
+    for _p in (tools_parser, tools_check, tools_show, tools_config, tools_upload):
         _cn_help(_p)
 
     # auth

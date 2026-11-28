@@ -390,53 +390,12 @@ def _stage_jqtools(
 
 
 def _interact_jqtools(values: dict, prompt, prompt_password) -> dict:
-    """逐功能询问开关，开启的功能再追问配置。"""
-    for feature in jqtools.FEATURES:
-        current = jqtools.feature_enabled(feature.id, values)
-        hint = "Y/n" if current else "y/N"
-        answer = _ask(prompt, f"是否启用「{feature.label}」功能？[{hint}]: ")
-        enabled = jqtools.parse_bool(answer) if answer else current
-        values[feature.id] = "true" if enabled else "false"
-        if not enabled:
-            continue
-
-        if feature.id == "trade_bridge":
-            vendor = _ask_vendor(values, prompt)
-            if vendor is None:
-                values["trade_bridge"] = "false"
-                continue
-            values["trade_bridge_vendor"] = vendor.id
-            items = vendor.items
-        else:
-            items = feature.items
-
-        for item in items:
-            current_value = values.get(item.key, "") or item.default
-            text = f"  {item.label}"
-            if current_value:
-                text += f"（当前 {jqtools.mask_value(item.key, current_value)}，回车保留）"
-            text += ": "
-            ask = prompt_password if item.secret else prompt
-            answer = _ask(ask, text)
-            if answer:
-                values[item.key] = answer
-            elif current_value:
-                values[item.key] = current_value
-    return values
-
-
-def _ask_vendor(values: dict, prompt):
-    """问交易桥类型；回车沿用当前，答案不识别时返回 None。"""
-    current = jqtools.find_vendor(values.get("trade_bridge_vendor", ""))
-    options = " / ".join(vendor.id for vendor in jqtools.VENDORS)
-    text = f"  选择交易桥 [{options}]"
-    if current is not None:
-        text += f"（当前 {current.id}，回车保留）"
-    text += ": "
-    answer = _ask(prompt, text)
-    if not answer:
-        return current
-    return jqtools.find_vendor(answer)
+    """逐功能询问开关，开启的功能再追问配置（交互流程在 core.jqtools.interact）。"""
+    return jqtools.interact(
+        values,
+        ask=lambda text: _ask(prompt, text),
+        ask_secret=lambda text: _ask(prompt_password, text),
+    )
 
 
 def _stage_jqtools_upload(report: SetupReport, opts: SetupOptions, client) -> None:

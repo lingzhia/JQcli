@@ -146,6 +146,7 @@ for code, pos in positions.items():
 | 取消运行中回测 | `jqcli strategies cancel <回测ID>` |
 | 策略管理 | `jqcli strategies <子命令>` |
 | 研究环境 | `jqcli research <子命令>` |
+| 自定义库（检查/配置/上传） | `jqcli tools <子命令>` |
 | 社区浏览/克隆 | `jqcli community {latest\|detail\|clone-strategy}` |
 | 账号管理 | `jqcli auth <子命令>` |
 | 模式选择（顶层） | `--http` / `--cdp`（默认）/ `--browser`（同 `--cdp`）/ `--trace-network` |
@@ -171,6 +172,22 @@ jqcli config path                             # 配置文件路径与权限
 
 键统一写成 `section.option`（`settings.active_index`、`jqtools.trade_bridge_vendor`、
 `account_0.username`）。`config` 不联网、不需要登录；批量初始化仍用 `jqcli setup`。
+
+### 自定义库（tools）
+
+`jqtools/` 里的 `jqtool.py` 与四个交易桥之一要先注入配置再上传到研究环境。这套流程原先只在
+`jqcli setup` 里跑，改完密钥想重传就得重跑初始化；`jqcli tools` 把它独立出来：
+
+```bash
+jqcli tools check                 # 只读体检：功能开关、配置是否齐全、库文件是否就位
+jqcli tools show                  # 预览：每个目标文件会写入哪些常量（默认明文，--mask 隐藏）
+jqcli tools config                # 按功能开关逐项询问，补配置
+jqcli tools config --set feishu=true --set feishu_app_secret=xxx   # 非交互写入
+jqcli tools upload                # 注入配置并上传（需登录），同名覆盖
+jqcli tools upload --dry-run      # 只打印计划，不联网
+```
+
+`tools check` 有缺口时退出码 1，可直接用于脚本判断；`tools upload` 任一文件失败退出码 1。
 
 ### 登录
 

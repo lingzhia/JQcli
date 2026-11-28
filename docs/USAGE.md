@@ -356,6 +356,29 @@ jqcli config path                              # 配置文件路径、是否存�
 `[jqtools]`、`[account_N]` 全部配置。敏感项默认**明文显示**（本机命令行，配置本身就是给人看和维护的），需要隐藏时加 `--mask`。
 校验失败退出码为 1；账号字段不支持 `unset`（清空账号用 `jqcli auth delete`）。
 
+### 4.0.3 自定义库（tools）
+
+`jqtools/` 下的 `jqtool.py`（基础库）与四个交易桥之一（上传时改名 `jqtrade.py`）需要先把
+功能配置注入源码、再上传到聚宽研究环境根目录。`setup` 会顺带做一次，`tools` 让你随时重做：
+
+```bash
+jqcli tools check                  # 只读体检（不需登录）：功能开关、缺失配置、库文件、将上传清单
+jqcli tools check --json           # 同一份结果的机器可读版本
+jqcli tools show                   # 预览注入：目标文件 + 每个常量（默认明文，--mask 打码）
+jqcli tools config                 # 交互补充配置：先问是否启用功能，启用的才问配置项
+jqcli tools config --set feishu=true --set feishu_app_secret=sk-xxx
+jqcli tools upload                 # 注入配置并上传（需登录，同名覆盖）
+jqcli tools upload --dry-run       # 只打印计划，不建 client、不联网
+```
+
+判据：
+
+- `tools check` 全部就绪 → 退出码 0；有缺口（开启的功能缺配置 / 库文件缺失）→ 退出码 1，
+  并打印 `jqcli tools config` 提示。
+- `tools upload` 全部成功 → 0；任一文件失败 → 1，错误逐条列出。
+- 非交互环境（stdin 不是终端）下 `tools config` 必须带 `--set`，否则退出码 1。
+- 库目录默认取仓库内 `jqtools/`，也可用 `JQCLI_JQTOOLS_DIR` 指向别处。
+
 ### 4.1 积分任务
 
 ```bash
