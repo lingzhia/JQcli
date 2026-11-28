@@ -17,3 +17,7 @@ bg_img_path = img/yzm.png
 
 [transport]
 # http_cookie = your_cookie_here
+
+# jqtools 自定义库配置：由 `jqcli setup` 按功能开关收集，一般不用手填。
+# 开启的功能才需要它对应的键；敏感值（secret/token）不要提交到仓库。
+[jqtools]

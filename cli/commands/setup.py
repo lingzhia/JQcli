@@ -110,12 +110,63 @@ def load_accounts_file(path: str) -> tuple[list[dict], str, str]:
     return accounts, "", ""
 
 
+#: jqtools 配置项的独立参数 → ``[jqtools]`` 存储键
+_JQTOOLS_VALUE_FLAGS = {
+    "jqtools_feishu_app_id": "feishu_app_id",
+    "jqtools_feishu_app_secret": "feishu_app_secret",
+    "jqtools_feishu_receive_id": "feishu_receive_id",
+    "jqtools_feishu_receive_id_type": "feishu_receive_id_type",
+    "jqtools_qmt_server": "qmt_server",
+    "jqtools_qmt_api_key": "qmt_api_key",
+    "jqtools_qmt_account": "qmt_account",
+    "jqtools_ths_server": "ths_server",
+    "jqtools_ths_token": "ths_token",
+    "jqtools_zx_server": "zx_server",
+    "jqtools_zx_token": "zx_token",
+}
+
+
+def _jqtools_options(args) -> tuple[dict, dict, str]:
+    """把 jqtools 相关参数拆成功能开关覆盖与配置项覆盖。
+
+    Returns:
+        ``(feature_overrides, value_overrides, error)``；只有 ``--jqtools-set``
+        写法非法时才有 error。
+    """
+    feature_overrides: dict[str, bool] = {}
+    feishu = getattr(args, "jqtools_feishu", None)
+    if feishu is not None:
+        feature_overrides["feishu"] = bool(feishu)
+    bridge = getattr(args, "jqtools_trade_bridge", None)
+    if bridge:
+        feature_overrides["trade_bridge"] = bridge != "none"
+
+    value_overrides: dict[str, str] = {}
+    for attr, key in _JQTOOLS_VALUE_FLAGS.items():
+        value = getattr(args, attr, None)
+        if value:
+            value_overrides[key] = str(value)
+    for item in getattr(args, "jqtools_set", None) or []:
+        key, sep, value = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            return {}, {}, f"--jqtools-set 需要 KEY=VALUE 形式，收到: {item}"
+        value_overrides[key] = value
+    return feature_overrides, value_overrides, ""
+
+
 def _build_options(args) -> tuple[setup_flow.SetupOptions, str]:
     """把参数变成 SetupOptions；第二个返回值非空表示参数层面的错误。"""
     accounts, default_name = ([], "")
     error = ""
     if getattr(args, "accounts_file", None):
         accounts, default_name, error = load_accounts_file(args.accounts_file)
+
+    feature_overrides, value_overrides, jqtools_error = _jqtools_options(args)
+    if not error and jqtools_error:
+        error = jqtools_error
+
+    bridge = getattr(args, "jqtools_trade_bridge", None)
 
     return setup_flow.SetupOptions(
         interactive=_is_interactive(args),
@@ -129,6 +180,11 @@ def _build_options(args) -> tuple[setup_flow.SetupOptions, str]:
         full=bool(getattr(args, "full", False)),
         force=bool(getattr(args, "force", False)),
         timeout=float(getattr(args, "timeout", 10.0) or 10.0),
+        jqtools=bool(getattr(args, "jqtools", True)),
+        jqtools_upload=bool(getattr(args, "jqtools_upload", True)),
+        jqtools_feature_overrides=feature_overrides,
+        jqtools_value_overrides=value_overrides,
+        jqtools_vendor="" if bridge in (None, "none") else bridge,
     ), error
 
 
@@ -138,7 +194,9 @@ def _print_human(report: setup_flow.SetupReport) -> None:
         "env": "环境",
         "config": "配置",
         "account": "账号",
+        "jqtools": "库配置",
         "login": "登录",
+        "jqtools_upload": "库上传",
         "check": "自检",
     }
     for step in report.steps:

@@ -14,6 +14,7 @@
 | [05-dispatch.md](05-dispatch.md) | hybrid/http/browser 如何决策、白名单 | **模式选择唯一权威** |
 | [06-transports.md](06-transports.md) | HTTP / 浏览器两条实现路径的设计 | 实现 |
 | [07-jqtools.md](07-jqtools.md) | 策略侧 jqtool 与日志标签设计（代码已迁到 LingStrategies） | 策略侧 |
+| [08-jqtools-config.md](08-jqtools-config.md) | jqtools 库配置怎么由 jqcli 按功能开关收集、注入并上传 | 配置管理 |
 
 ## 与其他文档的边界
 

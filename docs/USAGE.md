@@ -316,6 +316,24 @@ jqcli setup --check --json      # 同上，输出结构化结果给脚本/Agent
 
 `steps[].status` 取值 `ok`/`created`/`skipped`/`failed`/`unverified`；`code` 见 2.2。
 
+**jqtools 自定义库**：`jqtool.py`（日志同步/飞书告警）和交易桥 `jqtrade*.py` 里需要
+手工填的配置也归 setup 管。流程是先问「是否开启某功能」，开启才追问它对应的项
+（如飞书 app id/secret/接收方、QMT 服务端/密钥/账户），写进 `config.ini` 的
+`[jqtools]`，登录后把注入好配置的库副本上传到研究环境根目录（本地源文件不动）。
+
+```bash
+# 非交互：开启飞书 + QMT 交易桥并一次配齐
+jqcli setup --yes -u 13800000000 --password-stdin \
+  --jqtools-feishu --jqtools-feishu-app-id cli_xxx --jqtools-feishu-app-secret xxx \
+  --jqtools-feishu-receive-id oc_xxx \
+  --jqtools-trade-bridge qmt --jqtools-qmt-server http://127.0.0.1:60010 \
+  --jqtools-qmt-api-key xxx --jqtools-qmt-account 8800000001
+
+jqcli setup --check         # 体检里会显示各功能开关与配置是否完整
+jqcli setup --no-jqtools    # 完全跳过 jqtools
+jqcli setup --no-jqtools-upload   # 只存配置，不上传库
+```
+
 ### 4.1 积分任务
 
 ```bash

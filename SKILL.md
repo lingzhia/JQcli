@@ -47,6 +47,13 @@ printf '%s\n' "$JQCLI_PASSWORD" | jqcli setup --yes --json \
 jqcli setup --check --json     # 只读体检，不改配置；返回 {ready, code, checks[]}
 ```
 
+**jqtools 自定义库**（可选）：库里需要填的配置（飞书告警、交易桥地址/密钥）也由
+setup 管理——按功能开关收集，只问已开启功能的配置项，写进 `config.ini` 的
+`[jqtools]`，登录后把注入好的 `jqtool.py` / `jqtrade.py` 上传到研究环境。
+非交互时用 `--jqtools-feishu ...`、`--jqtools-trade-bridge qmt|mini|ths|zx`、
+`--jqtools-qmt-server ...` 等参数，或通用 `--jqtools-set KEY=VALUE`；
+`--no-jqtools` 跳过、`--no-jqtools-upload` 只存配置不上传。
+
 `code` 取值：`OK` / `NEED_CREDENTIALS` / `NEED_CAPTCHA` / `AUTH_FAILED` /
 `MISSING_DEPENDENCY` / `CONFIG_INVALID` / `NETWORK_ERROR` / `TIMEOUT`。
 退出码 `0` 已就绪、`1` 未就绪、`2` 参数错误。

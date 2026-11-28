@@ -257,6 +257,53 @@ Agent / CI（一次性配齐，不提问）：
         "--timeout", type=float, default=10.0, metavar="SECONDS",
         help="单项网络检查超时秒数，默认 10",
     )
+    # jqtools 自定义库：库里的配置由 jqcli 管理；按功能开关收集，
+    # 只把开启功能所需的配置写进 config.ini，注入后上传研究环境。
+    jqtools_group = setup_parser.add_argument_group(
+        "jqtools 库配置",
+        "库内配置由 jqcli 收集管理：只配置已开启功能需要的项，"
+        "注入后连同库一起上传到聚宽研究环境。",
+    )
+    jqtools_group.add_argument(
+        "--no-jqtools", dest="jqtools", action="store_false", default=True,
+        help="跳过 jqtools 配置收集与上传",
+    )
+    jqtools_group.add_argument(
+        "--no-jqtools-upload", dest="jqtools_upload", action="store_false", default=True,
+        help="只把配置写进 config.ini，不上传库",
+    )
+    feishu_group = jqtools_group.add_mutually_exclusive_group()
+    feishu_group.add_argument(
+        "--jqtools-feishu", dest="jqtools_feishu", action="store_true", default=None,
+        help="启用飞书告警（需再给 app id / secret / 接收方）",
+    )
+    feishu_group.add_argument(
+        "--no-jqtools-feishu", dest="jqtools_feishu", action="store_false",
+        help="关闭飞书告警",
+    )
+    jqtools_group.add_argument(
+        "--jqtools-trade-bridge", dest="jqtools_trade_bridge", default=None,
+        choices=["none", "qmt", "mini", "ths", "zx"],
+        help="启用交易桥并选类型；none 表示关闭",
+    )
+    jqtools_group.add_argument("--jqtools-feishu-app-id", default=None, help="飞书应用 ID")
+    jqtools_group.add_argument("--jqtools-feishu-app-secret", default=None, help="飞书应用 Secret")
+    jqtools_group.add_argument("--jqtools-feishu-receive-id", default=None, help="飞书接收方 ID")
+    jqtools_group.add_argument(
+        "--jqtools-feishu-receive-id-type", default=None,
+        help="接收方类型：chat_id / open_id",
+    )
+    jqtools_group.add_argument("--jqtools-qmt-server", default=None, help="QMT 服务端地址")
+    jqtools_group.add_argument("--jqtools-qmt-api-key", default=None, help="QMT API Key")
+    jqtools_group.add_argument("--jqtools-qmt-account", default=None, help="QMT 账户号（仅 qmt）")
+    jqtools_group.add_argument("--jqtools-ths-server", default=None, help="同花顺跟单器地址")
+    jqtools_group.add_argument("--jqtools-ths-token", default=None, help="同花顺跟单器 Token")
+    jqtools_group.add_argument("--jqtools-zx-server", default=None, help="中信跟单器地址")
+    jqtools_group.add_argument("--jqtools-zx-token", default=None, help="中信跟单器 Token")
+    jqtools_group.add_argument(
+        "--jqtools-set", dest="jqtools_set", action="append", default=[], metavar="KEY=VALUE",
+        help="通用覆盖任意 jqtools 配置项，可重复",
+    )
     _add_global_flags(setup_parser)
     setup_parser.set_defaults(func=run_setup_command)
 

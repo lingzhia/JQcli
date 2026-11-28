@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 from core import config as config_mod
 from core import doctor
+from core import jqtools
 
 # ===== code 取值（与文档、--json 消费方约定）=====
 
@@ -50,6 +51,16 @@ class SetupOptions:
     full: bool = False
     force: bool = False
     timeout: float = 10.0
+
+    # --- jqtools 库配置（功能开关驱动，见 designs/08-jqtools-config.md） ---
+    jqtools: bool = True
+    jqtools_upload: bool = True
+    #: {feature_id: bool}，非交互时指定开关；未指定的沿用已存配置/默认
+    jqtools_feature_overrides: dict = field(default_factory=dict)
+    #: {config_key: str}，非交互时覆盖具体配置项
+    jqtools_value_overrides: dict = field(default_factory=dict)
+    #: 非交互时指定交易桥；空串表示沿用已存 vendor
+    jqtools_vendor: str = ""
 
 
 @dataclass
@@ -310,6 +321,159 @@ def _stage_accounts(
     return new_accounts, active_index, True
 
 
+def _stage_jqtools(
+    report: SetupReport,
+    opts: SetupOptions,
+    prompt,
+    prompt_password,
+) -> None:
+    """阶段 3.5：按功能开关收集 jqtools 库配置（不联网）。
+
+    原则：先问是否开启某功能，只有开启的功能才追问它对应的配置。
+    ``--check`` 只读体检，不写配置；非交互时用参数覆盖已有配置。
+    """
+    if not opts.jqtools:
+        report.steps.append(_step("jqtools", "skipped", "已指定 --no-jqtools"))
+        return
+
+    values = jqtools.read_values()
+
+    if opts.check_only:
+        status = jqtools.describe_status(values)
+        enabled = [f["label"] for f in status["features"] if f["enabled"]]
+        report.steps.append(_step(
+            "jqtools", "ok",
+            f"已开启: {'、'.join(enabled) if enabled else '无'}"
+            f"；库目录{'存在' if status['library_dir_exists'] else '缺失'}",
+        ))
+        for feature in status["features"]:
+            if feature["missing"]:
+                report.warnings.append(
+                    f"jqtools「{feature['label']}」配置不完整: "
+                    f"缺 {', '.join(feature['missing'])}"
+                )
+        if status["vendor"] and status["vendor"]["missing"]:
+            report.warnings.append(
+                f"jqtools 交易桥「{status['vendor']['label']}」配置不完整: "
+                f"缺 {', '.join(status['vendor']['missing'])}"
+            )
+        if not status["library_dir_exists"]:
+            report.warnings.append(f"jqtools 库目录不存在: {status['library_dir']}")
+        return
+
+    if opts.interactive:
+        values = _interact_jqtools(values, prompt, prompt_password)
+    else:
+        for feature_id, enabled in opts.jqtools_feature_overrides.items():
+            values[feature_id] = "true" if enabled else "false"
+        if opts.jqtools_vendor:
+            values["trade_bridge_vendor"] = opts.jqtools_vendor
+        values = jqtools.merge_values(values, opts.jqtools_value_overrides)
+
+    jqtools.save_values(values)
+
+    enabled_labels = [
+        feature.label for feature in jqtools.FEATURES
+        if jqtools.feature_enabled(feature.id, values)
+    ]
+    report.steps.append(_step(
+        "jqtools", "ok",
+        f"已保存；开启: {'、'.join(enabled_labels) if enabled_labels else '无'}",
+    ))
+
+    for feature in jqtools.FEATURES:
+        missing = jqtools.missing_items(feature.id, values)
+        if missing:
+            report.warnings.append(
+                f"jqtools「{feature.label}」配置不完整: 缺 {', '.join(i.key for i in missing)}"
+            )
+
+
+def _interact_jqtools(values: dict, prompt, prompt_password) -> dict:
+    """逐功能询问开关，开启的功能再追问配置。"""
+    for feature in jqtools.FEATURES:
+        current = jqtools.feature_enabled(feature.id, values)
+        hint = "Y/n" if current else "y/N"
+        answer = _ask(prompt, f"是否启用「{feature.label}」功能？[{hint}]: ")
+        enabled = jqtools.parse_bool(answer) if answer else current
+        values[feature.id] = "true" if enabled else "false"
+        if not enabled:
+            continue
+
+        if feature.id == "trade_bridge":
+            vendor = _ask_vendor(values, prompt)
+            if vendor is None:
+                values["trade_bridge"] = "false"
+                continue
+            values["trade_bridge_vendor"] = vendor.id
+            items = vendor.items
+        else:
+            items = feature.items
+
+        for item in items:
+            current_value = values.get(item.key, "") or item.default
+            text = f"  {item.label}"
+            if current_value:
+                text += f"（当前 {jqtools.mask_value(item.key, current_value)}，回车保留）"
+            text += ": "
+            ask = prompt_password if item.secret else prompt
+            answer = _ask(ask, text)
+            if answer:
+                values[item.key] = answer
+            elif current_value:
+                values[item.key] = current_value
+    return values
+
+
+def _ask_vendor(values: dict, prompt):
+    """问交易桥类型；回车沿用当前，答案不识别时返回 None。"""
+    current = jqtools.find_vendor(values.get("trade_bridge_vendor", ""))
+    options = " / ".join(vendor.id for vendor in jqtools.VENDORS)
+    text = f"  选择交易桥 [{options}]"
+    if current is not None:
+        text += f"（当前 {current.id}，回车保留）"
+    text += ": "
+    answer = _ask(prompt, text)
+    if not answer:
+        return current
+    return jqtools.find_vendor(answer)
+
+
+def _stage_jqtools_upload(report: SetupReport, opts: SetupOptions, client) -> None:
+    """阶段 4.5：把注入了配置的库上传到聚宽研究环境（需已登录）。"""
+    if not opts.jqtools:
+        report.steps.append(_step("jqtools_upload", "skipped", "已指定 --no-jqtools"))
+        return
+    if not opts.jqtools_upload:
+        report.steps.append(_step("jqtools_upload", "skipped", "已指定 --no-jqtools-upload"))
+        return
+    if opts.check_only:
+        report.steps.append(_step("jqtools_upload", "skipped", "只读检查模式，不上传"))
+        return
+    if client is None:
+        report.steps.append(_step("jqtools_upload", "skipped", "未登录，跳过上传"))
+        return
+
+    result = jqtools.upload_libraries(client)
+    uploaded = result["uploaded"]
+    failed = result["failed"]
+    skipped = result["skipped"]
+
+    if failed:
+        report.steps.append(_step(
+            "jqtools_upload", "failed",
+            "；".join(f"{name}: {message}" for name, message in failed),
+        ))
+        report.warnings.append("jqtools 库上传失败，不影响账号与登录结果")
+    elif uploaded:
+        report.steps.append(_step(
+            "jqtools_upload", "ok", f"已上传: {'、'.join(uploaded)}",
+        ))
+    else:
+        detail = "；".join(f"{name}: {message}" for name, message in skipped)
+        report.steps.append(_step("jqtools_upload", "skipped", detail or "没有需要上传的库"))
+
+
 def _stage_login(report: SetupReport, opts: SetupOptions, client_factory) -> object | None:
     """阶段 4：登录，返回可用 client（失败返回 None）。"""
     if opts.check_only:
@@ -399,7 +563,11 @@ def run_setup(
         report.next = _next_action(report.code)
         return report
 
+    _stage_jqtools(report, opts, prompt, prompt_password)
+
     client = _stage_login(report, opts, client_factory)
+
+    _stage_jqtools_upload(report, opts, client)
 
     if opts.check_only:
         # 只读体检：配置/账号/网络项全跑，登录态复用现有 cookie
