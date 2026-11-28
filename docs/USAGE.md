@@ -23,15 +23,14 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 | `--http` | 强制 HTTP（失败直接报错，不降级） |
 | `--browser` | 强制浏览器：先尝试连本地 9222 上的 Chrome，连不上就自己拉起一个 |
 | `--cdp` | 与 `--browser` 完全等价（同一个 flag 的两个名字） |
-| `--agent` | 强制浏览器 + Agent 模式：不连 CDP，直接用 cookies 无头启动，适合 CI / 无图形界面 |
 
-`BROWSER_ONLY_OPERATIONS = {"run_score_task"}` — 积分任务任何 mode 都直接走浏览器。
-`FALLBACK_WHITELIST = {"update_auth", "get_backtest_trades", "get_backtest_positions"}` — 这些 op 在 hybrid 模式 HTTP 失败时 fallback 浏览器。
+`BROWSER_ONLY_OPERATIONS = {}` — 当前没有浏览器独占操作（积分任务已于 2026-11-28 改为纯 HTTP）。
+`FALLBACK_WHITELIST = {"update_auth", "get_backtest_trades", "get_backtest_positions", "run_score_task"}` — 这些 op 在 hybrid 模式 HTTP 失败时 fallback 浏览器。
 
 **哪些命令必须开浏览器、哪些只是可能降级**，见 README 的「哪些功能必须用浏览器」一节。这里强调两点：
 
-- `login` **不在**白名单里 —— `jqcli auth login` 遇滑块验证码会直接失败，不会自动开浏览器；需要时用 `jqcli --browser auth login` 手动完成一次。
-- `score` 是唯一的浏览器独占操作，`--http` 也绕不过去。
+- `login` **不在**白名单里，但 HTTP 登录已能自己解滑块：服务端返回 `105`（登录次数过多）时自动取验证码、模板匹配定位缺口、带 `valideCode` 重放，全过程不开浏览器。只有连续求解失败时才需要 `jqcli --browser auth login` 手动兜底。
+- `score` 不再需要浏览器：HTTP 路径会先访问积分页建立上下文，读 `getTaskInfo` 判断签到/阅读是否已完成，领奖走 `receiveCredits`（token + appSecret + 滑块 `valideCode`）。
 
 ### 核心功能
 
@@ -173,12 +172,13 @@ jqcli --account 15500000000 strategies list   # 按手机号
 | 依赖 | 用途 | 何时用得上 |
 |------|------|-----------|
 | httpx | 直连聚宽接口 | 几乎所有命令（默认路径） |
-| playwright | 浏览器自动化 | 仅 `score`、`--browser/--cdp/--agent`、以及自动降级的那三个操作 |
+| playwright | 浏览器自动化 | 仅 `--browser` / `--cdp`、以及自动降级的那三个操作 |
 | opencv-python | 滑块缺口识别 | 仅滑块登录 |
 | Pillow | 图片处理 | 仅滑块登录 |
 | ddddocr | 文字识别 | 仅滑块登录 |
 
-> 除 httpx 外，其余四个只在浏览器路径上用到。不跑 `score`、不做滑块登录的话，Chromium 可以不装。
+> `opencv-python` + `Pillow` 现在是 HTTP 登录与积分任务的必需依赖（滑块识别用模板匹配）；
+> `ddddocr` 仍只服务浏览器路径的文字识别。
 
 ---
 
@@ -202,7 +202,7 @@ jqcli --account 15500000000 strategies list   # 按手机号
 
 | 方法 | 说明 |
 |------|------|
-| `client.run_score_task()` | 执行积分任务（签到 + 阅读，始终走浏览器） |
+| `client.run_score_task()` | 执行积分任务（签到 + 阅读，纯 HTTP） |
 | `client.query_score()` | 查询当前总积分 |
 
 ### 策略管理
@@ -571,7 +571,7 @@ jqcli research upload <本地文件路径>
 ```bash
 # hybrid 模式（默认）：HTTP 优先,失败按白名单 fallback 浏览器
 jqcli strategies list
-jqcli score                  # 浏览器独占（积分任务）
+jqcli score                  # 积分任务（HTTP，自动解滑块）
 
 # 浏览器模式：优先连本地 9222 的 Chrome，连不上就自己拉起一个
 jqcli --browser score
@@ -591,10 +591,9 @@ jqcli --cdp strategies list
 
 可用的模式 flag：`--cdp` / `--browser` / `--agent` / `--http`（默认 hybrid）。
 
-必须开浏览器的情况只有三类：`score`（浏览器独占）、三个会自动降级的操作（`auth update`、
-回测交易记录、回测持仓）、以及显式加 flag 的命令。完整对照表见 README 的
-「哪些功能必须用浏览器」。注意 `jqcli auth login` 遇验证码不会自动降级，
-需要 `jqcli --browser auth login`。
+必须开浏览器的情况只剩两类：显式加 `--browser` / `--cdp` 的命令，以及三个会自动降级的
+操作（`auth update`、回测交易记录、回测持仓）。`score` 与 `auth login` 的滑块都已 HTTP 化，
+不再需要浏览器。完整对照表见 README 的「哪些功能必须用浏览器」。
 
 ### 4.6 全局参数
 
@@ -705,7 +704,7 @@ strategy_directory/
 
 模式选择实现细节（`BROWSER_ONLY_OPERATIONS` / `FALLBACK_WHITELIST`）见 [designs/05-dispatch.md](../designs/05-dispatch.md)。
 
-`JQClient` 默认使用 **hybrid**：HTTP 优先；仅名单内 op 在 HTTP 失败后降级浏览器。积分任务等 `BROWSER_ONLY_OPERATIONS` 任何 mode 都直接走浏览器。不要假设「写操作必须浏览器」——以调度名单为准。
+`JQClient` 默认使用 **hybrid**：HTTP 优先；仅名单内 op 在 HTTP 失败后降级浏览器。`BROWSER_ONLY_OPERATIONS` 当前为空——积分任务与滑块登录都已有纯 HTTP 实现。不要假设「写操作必须浏览器」——以调度名单为准。
 
 ---
 

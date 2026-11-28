@@ -44,20 +44,32 @@ class TransportDispatcher:
         "update_auth",             # 登录/cookie：HTTP 可能被验证码拦，浏览器滑块可兜底
         "get_backtest_trades",
         "get_backtest_positions",
+        "run_score_task",          # 积分：HTTP 全流程已实现，限频/风控时降级浏览器
     }
 
     # ② HTTP 不该尝试 / 无意义，任何 mode 强制浏览器
-    BROWSER_ONLY_OPERATIONS: set[str] = {
-        "run_score_task",          # 签到 + 阅读必须浏览器交互
-    }
+    BROWSER_ONLY_OPERATIONS: set[str] = set()   # 2026-11-28 起为空
 ```
 
 | 名单 | 触发时机 | 行为 | 典型场景 |
 |------|---------|------|---------|
-| `BROWSER_ONLY_OPERATIONS` | 路由前 | 跳过 HTTP | 签到、阅读文章 |
-| `FALLBACK_WHITELIST` | HTTP 失败后（仅 hybrid） | 降级浏览器 | cookie 更新、边界失败的交易/持仓 |
+| `BROWSER_ONLY_OPERATIONS` | 路由前 | 跳过 HTTP | 当前无（`run_score_task` 已改为 HTTP 优先） |
+| `FALLBACK_WHITELIST` | HTTP 失败后（仅 hybrid） | 降级浏览器 | cookie 更新、边界失败的交易/持仓、积分任务风控 |
 
 **为什么默认不全量 fallback**：浏览器慢且重；名单让 fallback 可控、可审计、可测试。
+
+### 无浏览器化现状（2026-11-28）
+
+除显式 `--browser` / `--cdp` 外，**全部 op 都有纯 HTTP 实现**，浏览器只剩开发期探测手段：
+
+| 曾经的浏览器独占点 | 现在的 HTTP 实现 |
+|---|---|
+| 登录滑块（`105` 风控） | 取图 → `point` 负偏移还原背景 → `hqImg` 44×44 区域在还原图上做 `matchTemplate`（背景保留拼图原图内容，不挖空）→ `axisX = 匹配x - 6` → `/common/verifyCode/validate` 得 token → `doLoginByText` 带 `valideCode` 重放 |
+| 签到 / 阅读领奖 | 访问积分页建上下文 → `getTaskInfo` 判断 `login`/`post_view` 状态 → `getToken` + appSecret（token 三段重排取 md5）→ `receiveCredits`，需验证码时内联求解 |
+| 积分数字展示 | `getUserInfo` 的 `amount` / `totalAmount` |
+
+实现集中在 `core/slider.py`（滑块）与 `api/transport/http_transport.py`（`login_with_password` 的 105 分支、`run_score_task`）。
+残留的自然风险是服务端风控（限频、行为指纹），靠 `FALLBACK_WHITELIST` 的浏览器兜底处理，而非硬编码浏览器路径。
 
 ### 修改名单
 

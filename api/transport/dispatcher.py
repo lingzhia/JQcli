@@ -34,12 +34,15 @@ class TransportDispatcher:
         "update_auth",  # cookie 更新：HTTP 登录可能因验证码失败，fallback 浏览器走滑块登录
         "get_backtest_trades",     # 交易记录：HTTP 失败可 fallback 浏览器
         "get_backtest_positions",  # 每日持仓：HTTP 失败可 fallback 浏览器
+        # 积分任务已有纯 HTTP 实现（core/slider.py 求解滑块），但服务端限频
+        # （连续失误会临时拒发验证码）时浏览器仍是最稳的兜底
+        "run_score_task",
     }
 
     # 浏览器独占操作：HTTP 版根本没有实现（或实现没有意义），任何模式下都跳过 HTTP 直接走浏览器
-    # 用于签到/阅读文章这类需要浏览器交互才能完成的任务
     BROWSER_ONLY_OPERATIONS: set[str] = {
-        "run_score_task",
+        # 注: run_score_task 已有纯 HTTP 实现（签到 + 阅读，滑块用 core/slider.py 求解），
+        # 2026-11-28 移出 BROWSER_ONLY，改为 HTTP 优先、失败再由 FALLBACK_WHITELIST 兜底
         # 注: list_all_backtests 不在这里 —— 有真实 HTTP 实现 (items + statsList 端点)
         # HTTP 失败时不 fallback 浏览器 (不在 FALLBACK_WHITELIST)
         # cancel_backtest 已在 HTTP 版实现（2026-07-06 trace + 实现），移出 BROWSER_ONLY_OPERATIONS

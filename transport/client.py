@@ -441,6 +441,10 @@ class ApiClient:
         #   - HTML 页面: 浏览器风格 Accept
         if accept_kind == "html":
             accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+        elif accept_kind == "axios":
+            # 积分/验证码等新版 Vue 前端已从 jQuery 迁到 axios，实测其 XHR 一律带
+            # accept: application/json, text/plain, */*（GET 与 POST 相同）
+            accept = "application/json, text/plain, */*"
         elif method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
             # P0 反检测：jQuery $.ajax state-changing 默认 Accept
             accept = "application/json, text/javascript, */*; q=0.01"
@@ -467,7 +471,9 @@ class ApiClient:
             headers["sec-ch-ua"] = self._session_sec_ch_ua
             headers["sec-ch-ua-mobile"] = "?0"
             headers["sec-ch-ua-platform"] = self._session_platform_hint
-        if self.token:
+        # 聚宽主站（含积分/验证码）走 cookie 认证，浏览器 XHR 从不带 Authorization。
+        # 新版 Vue/axios 前端（accept_kind="axios"）必须保持一致，否则是明显的非浏览器特征
+        if self.token and accept_kind != "axios":
             headers["Authorization"] = f"Bearer {self.token}"
         if self.cookie:
             headers["Cookie"] = self.cookie

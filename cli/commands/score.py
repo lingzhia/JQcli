@@ -5,6 +5,8 @@ from cli._output import output_handler
 
 @output_handler(lambda args, r: (
     print(f"\n积分任务完成!"),
+    print(f"  签到: {'已完成' if r.data.checkin_done else '未完成'}"),
+    print(f"  阅读: {'已完成' if r.data.reading_done else '未完成'}"),
     print(f"  本次获得积分: +{r.data.gain_score}"),
     print(f"  当前总积分: {r.data.total_score}"),
 ))

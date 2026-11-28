@@ -5,6 +5,7 @@ HttpTransport - 纯 HTTP 运输层
 所有方法在 HTTP 失败时返回包含错误信息的 ApiResult，不抛出异常。
 """
 
+import hashlib
 import os
 import random
 import re
@@ -18,6 +19,7 @@ from api.models import (
     FileInfo,
     TradeRecord,
     DailyHolding,
+    ScoreTaskResult,
     dict_to_strategy_info,
     dict_to_backtest_history_record,
     dict_to_file_info,
@@ -1152,11 +1154,197 @@ class HttpTransport:
         except Exception as e:
             return ApiResult.err(f"HTTP 请求失败: {e}", operation="clone_community_strategy")
 
-    # ========== 积分（HTTP 查询 + 浏览器任务）==========
+    # ========== 积分（HTTP：签到 + 阅读文章）==========
 
     def run_score_task(self) -> ApiResult:
-        """积分任务仅支持浏览器"""
-        return ApiResult.err("积分任务需要浏览器，请使用默认或 browser 模式", operation="run_score_task")
+        """执行积分任务（签到 + 阅读文章），纯 HTTP 实现
+
+        流程与浏览器版一致，只是把 DOM 操作换成接口调用：
+
+        1. 先 GET 积分页建立页面上下文——聚宽会校验请求来源，缺少该页面
+           上下文时 ``getTaskInfo`` 直接返回 ``code=20000「不合法的请求方式」``
+        2. ``getTaskInfo`` 读任务列表：``login``=签到，``post_view``=浏览社区文章
+        3. 领取走 ``receiveCredits``：``token`` + ``appSecret``（token 三段重排后
+           取 md5）+ ``ruleKey`` + 滑块验证码 ``valideCode``
+        """
+        from core import slider
+
+        missing = slider.check_dependencies()
+        if missing:
+            return ApiResult.err(
+                f"积分任务需要滑块求解依赖: {missing}", operation="run_score_task"
+            )
+
+        try:
+            # 1. 建立积分页上下文（浏览器里是页面导航）
+            self._http.get_text("/view/user/floor?type=creditsdesc")
+            time.sleep(random.uniform(0.3, 0.8))
+
+            tasks = self._fetch_score_tasks()
+            if tasks is None:
+                return ApiResult.err("读取积分任务列表失败", operation="run_score_task")
+
+            available_before, total_before = self._fetch_score_amounts()
+
+            # 2. 签到
+            checkin_done = self._run_checkin(tasks)
+            # 3. 阅读社区文章
+            reading_done = self._run_reading(tasks)
+
+            time.sleep(random.uniform(0.4, 0.9))
+            available_after, total_score = self._fetch_score_amounts()
+            # 领奖抬升的是总积分，用它算增量（可用积分可能被消耗过）
+            gain = max(0, total_score - total_before)
+
+            result = ScoreTaskResult(
+                checkin_done=checkin_done,
+                reading_done=reading_done,
+                gain_score=gain,
+                total_score=total_score,
+            )
+            return ApiResult.ok(
+                result,
+                checkin_done=checkin_done,
+                reading_done=reading_done,
+                gain_score=gain,
+                available=available_after,
+                total=total_score,
+            )
+        except (ApiError, NetworkError) as e:
+            return ApiResult.err(f"积分任务执行失败: {e}", operation="run_score_task")
+        except Exception as e:  # 积分任务属旁路功能，异常不应中断主流程
+            return ApiResult.err(f"积分任务执行失败: {e}", operation="run_score_task")
+
+    _SCORE_PAGE = "/view/user/floor?type=creditsdesc"
+
+    def _fetch_score_tasks(self) -> dict | None:
+        """读取积分任务列表，失败返回 None"""
+        resp = self._http.get(
+            "/credits/task/getTaskInfo",
+            _accept_kind="axios",
+            headers={"Referer": f"{self._http.api_base}{self._SCORE_PAGE}"},
+        )
+        if not isinstance(resp, dict) or resp.get("code") != "00000":
+            return None
+        data = resp.get("data") or {}
+        tasks = data.get("taskList") or {}
+        return tasks if isinstance(tasks, dict) else {}
+
+    def _fetch_score_amounts(self) -> tuple[int, int]:
+        """读取当前 (可用积分, 总积分)"""
+        try:
+            resp = self._http.get(
+                "/user/account/getUserInfo",
+                _accept_kind="axios",
+                headers={"Referer": f"{self._http.api_base}{self._SCORE_PAGE}"},
+            )
+            data = (resp or {}).get("data") or {}
+            return int(data.get("amount") or 0), int(data.get("totalAmount") or 0)
+        except (TypeError, ValueError, ApiError, NetworkError):
+            return 0, 0
+
+    @staticmethod
+    def _task_pending(tasks: dict, key: str) -> bool:
+        """任务是否还未完成（status != 1）"""
+        task = tasks.get(key)
+        if not isinstance(task, dict):
+            return False
+        try:
+            return int(task.get("status") or 0) != 1
+        except (TypeError, ValueError):
+            return False
+
+    def _run_checkin(self, tasks: dict) -> bool:
+        """签到：无 login 任务或已完成时视为成功"""
+        if "login" not in tasks or not self._task_pending(tasks, "login"):
+            return True
+        ok, _ = self._claim_credits("login")
+        return ok
+
+    def _run_reading(self, tasks: dict) -> bool:
+        """阅读文章领积分：无 post_view 任务或已完成时视为成功"""
+        if "post_view" not in tasks or not self._task_pending(tasks, "post_view"):
+            return True
+        self._browse_community_article()
+        ok, _ = self._claim_credits("post_view")
+        return ok
+
+    def _browse_community_article(self) -> None:
+        """模拟浏览一篇社区文章（列表 → 详情 → 停留阅读）"""
+        try:
+            html = self._http.get_text("/view/community/list?listType=1")
+            post_ids = re.findall(r"/view/community/detail/(\d+)", html or "")
+            if post_ids:
+                post_id = random.choice(post_ids)
+                time.sleep(random.uniform(0.6, 1.4))
+                self._http.get_text(f"/view/community/detail/{post_id}")
+            # 真实阅读停留（浏览器版同样要滚动停留十几秒才能领取）
+            time.sleep(random.uniform(10.0, 16.0))
+        except (ApiError, NetworkError) as e:
+            self._log.info(f"[HttpTransport] 浏览社区文章失败（不影响领取尝试）: {e}")
+
+    def _claim_credits(self, rule_key: str) -> tuple[bool, str]:
+        """领取某项积分奖励，需要时自动求解滑块验证码"""
+        from core import slider
+
+        token = self._fetch_credit_token()
+        if not token:
+            return False, "获取积分 token 失败"
+
+        form = {
+            "token": token,
+            "appSecret": self._derive_app_secret(token),
+            "ruleKey": rule_key,
+        }
+        referer = f"{self._http.api_base}{self._SCORE_PAGE}"
+        resp = self._http.post(
+            "/credits/task/receiveCredits",
+            data=form,
+            _accept_kind="axios",
+            headers={"Referer": referer},
+        )
+        if isinstance(resp, dict) and resp.get("code") == "00000":
+            return True, "领取成功"
+
+        # 服务端要求滑块验证：求解后带上 valideCode 重试
+        solved = slider.solve(self._http, referer=referer, attempts=3)
+        if not solved.ok:
+            return False, solved.message
+
+        form["valideCode"] = solved.token
+        time.sleep(random.uniform(0.4, 1.0))
+        resp = self._http.post(
+            "/credits/task/receiveCredits",
+            data=form,
+            _accept_kind="axios",
+            headers={"Referer": referer},
+        )
+        if isinstance(resp, dict) and resp.get("code") == "00000":
+            return True, "领取成功"
+        msg = (resp or {}).get("msg") if isinstance(resp, dict) else ""
+        return False, str(msg or "领取失败")
+
+    def _fetch_credit_token(self) -> str:
+        """领取积分用的 token"""
+        resp = self._http.get("/user/account/getToken", _accept_kind="axios")
+        data = (resp or {}).get("data") or {}
+        return str(data.get("token") or "")
+
+    @staticmethod
+    def _derive_app_secret(token: str) -> str:
+        """按前端 fetchSecret 的算法从 token 派生 appSecret
+
+        前端把 token 切成 ``[0,n)`` / ``[n,r)`` / ``[r,end)`` 三段
+        （``n = L - floor(2L/3)``、``r = L - floor(L/3)``），
+        按「尾段 + 中段 + 头段」重排后取 md5。
+        """
+        length = len(token)
+        if length < 3:
+            return hashlib.md5(token.encode("utf-8")).hexdigest()
+        n = length - int(length / 3 * 2)
+        r = length - int(length / 3)
+        shuffled = token[r:] + token[n:r] + token[:n]
+        return hashlib.md5(shuffled.encode("utf-8")).hexdigest()
 
     def query_score(self) -> ApiResult[int]:
         """查询当前可用积分"""
@@ -1297,6 +1485,14 @@ class HttpTransport:
                 return ApiResult.err("登录接口返回了无效 JSON", operation="login")
 
             code = payload.get("code", "")
+            # 105：聚宽风控要求先过滑块验证。求解器走纯 HTTP（取图 → 还原 → 模板匹配
+            # → 提交 axisX），拿到 valideCode 后重放同一次登录请求。
+            if str(code) == "105":
+                payload = self._retry_login_with_slider(
+                    form=form, headers=ajax_headers, payload=payload
+                )
+                code = payload.get("code", "")
+
             if code != "00000":
                 msg = payload.get("msg") or "登录失败"
                 error = payload.get("error")
@@ -1304,9 +1500,8 @@ class HttpTransport:
                     error = "；".join(str(v) for v in error.values() if v)
                 if error:
                     msg = f"{msg}: {error}"
-                # 105：聚宽要求先过滑块验证，纯 HTTP 无法完成，引导改用浏览器模式
                 if str(code) == "105":
-                    msg = "登录需要滑块验证，请使用 jqcli --browser auth login"
+                    msg = f"{msg}（滑块验证未通过，可重试或改用 jqcli --browser auth login）"
                 self._log.warning(f"[HttpTransport] HTTP 登录失败: {msg} (code={code})")
                 # code != 00000 通常是密码错、账号不存在、账号锁定等用户输入错误，
                 # 标记 is_user_error 让 dispatcher 不要 fallback 到浏览器（浏览器也救不了密码错）
@@ -1346,6 +1541,53 @@ class HttpTransport:
             return ApiResult.err(f"网络请求失败: {e}", operation="login")
         except ApiError as e:
             return ApiResult.err(f"登录请求失败: {e}", operation="login")
+
+    def _retry_login_with_slider(
+        self, *, form: dict, headers: dict, payload: dict
+    ) -> dict:
+        """code=105 时求解滑块验证码并重放登录请求
+
+        聚宽在被判定为异常操作时返回 105，要求表单带 ``valideCode``。
+        求解只依赖 HTTP + OpenCV（见 ``core/slider.py``），不需要浏览器。
+        求解或重放失败时原样返回首次的 payload，由调用方给出可操作提示。
+        """
+        from core import slider  # 延迟导入：非积分/非风控场景不必加载 cv2
+
+        missing = slider.check_dependencies()
+        if missing:
+            self._log.warning(f"[HttpTransport] 登录需要滑块，但求解依赖缺失: {missing}")
+            return payload
+
+        referer = f"{self._http.api_base}/user/login/index"
+        self._log.info("[HttpTransport] 登录返回 105，尝试 HTTP 求解滑块验证码")
+        result = slider.solve(self._http, referer=referer, attempts=2)
+        if not result.ok:
+            self._log.warning(f"[HttpTransport] 滑块求解失败: {result.message}")
+            return payload
+
+        # 反检测：真实用户拖完滑块到点提交之间有短暂停顿
+        time.sleep(random.uniform(0.4, 1.1))
+        retry_form = dict(form)
+        retry_form["valideCode"] = result.token
+        try:
+            resp = self._http._send(
+                "POST", "/user/login/doLoginByText",
+                data=retry_form, headers=headers, follow_redirects=True,
+                _skip_login_check=True,
+            )
+            retried = resp.json()
+        except (ValueError, ApiError, NetworkError) as exc:
+            self._log.warning(f"[HttpTransport] 带 valideCode 重放登录失败: {exc}")
+            return payload
+
+        if isinstance(retried, dict) and retried.get("code") == "00000":
+            self._log.info(
+                f"[HttpTransport] 滑块求解成功（axisX={result.axis_x}，"
+                f"score={result.score:.3f}），登录通过"
+            )
+            return retried
+        self._log.warning(f"[HttpTransport] 带 valideCode 重放仍失败: {retried}")
+        return retried if isinstance(retried, dict) else payload
 
     @staticmethod
     def _extract_login_token(html: str) -> str | None:

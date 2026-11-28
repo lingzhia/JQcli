@@ -108,8 +108,17 @@ def test_non_whitelisted_failure_no_fallback():
     print("  ✓ test_non_whitelisted_failure_no_fallback")
 
 
-def test_browser_only_skips_http():
-    """浏览器独占操作 → 不调 HTTP"""
+def test_browser_only_skips_http(monkeypatch):
+    """浏览器独占操作 → 不调 HTTP
+
+    注：run_score_task 已改为 HTTP 优先（2026-11-28 移出 BROWSER_ONLY），
+    因此这里用 monkeypatch 临时注入一个浏览器独占操作来守护调度逻辑本身。
+    """
+    from api.transport.dispatcher import TransportDispatcher
+
+    monkeypatch.setattr(
+        TransportDispatcher, "BROWSER_ONLY_OPERATIONS", {"run_score_task"}
+    )
     d, log = make_dispatcher("hybrid")
     http_called = {"v": False}
     browser_called = {"v": False}
