@@ -1275,9 +1275,18 @@ class HttpTransport:
         置为已完成；只打开社区列表页不会有任何效果。上报失败时不发
         领取请求——那必然被拒，还平白多一条可疑流量。
         """
-        if not self._task_pending(tasks, "post_view"):
+        task = tasks.get("post_view")
+        status = -1
+        if isinstance(task, dict):
+            try:
+                status = int(task.get("status") or 0)
+            except (TypeError, ValueError):
+                status = -1
+        if status == 1:
             return True
-        if not self._browse_community_article():
+        # status==0 表示「已浏览、待领取」——浏览器里这时卡片是「立即领取」，
+        # 再浏览一遍纯属多余流量，直接领取即可。
+        if status != 0 and not self._browse_community_article():
             self._log.info("[HttpTransport] 未能上报文章浏览，跳过阅读领积分")
             return False
         ok, msg = self._claim_credits("post_view")

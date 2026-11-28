@@ -186,6 +186,50 @@ def test_run_score_task_reports_missing_dependencies(monkeypatch):
     assert "opencv" in result.error
 
 
+def test_run_reading_skips_browse_when_already_browsed(monkeypatch):
+    """post_view.status==0 = 已浏览待领取，不应再浏览一遍"""
+    api = _FakeApi(
+        {
+            "/user/account/getToken": {"code": "00000", "data": {"token": "t" * 64}},
+            "/credits/task/receiveCredits": {"code": "00000", "data": None},
+        }
+    )
+    t = _transport(api)
+    called = []
+    monkeypatch.setattr(t, "_browse_community_article", lambda: called.append(1) or True)
+    assert t._run_reading({"post_view": {"status": 0}}) is True
+    assert called == []
+    assert [c for c in api.calls if c[1] == "/credits/task/receiveCredits"]
+
+
+def test_run_reading_browses_then_claims_when_absent(monkeypatch):
+    """新的一天任务键缺失：必须浏览上报后再领取"""
+    api = _FakeApi(
+        {"/credits/task/receiveCredits": {"code": "00000", "data": None}}
+    )
+    t = _transport(api)
+    order = []
+    monkeypatch.setattr(t, "_browse_community_article", lambda: order.append("browse") or True)
+    monkeypatch.setattr(
+        t,
+        "_claim_credits",
+        lambda k: order.append(("claim", k)) or (True, ""),
+    )
+    assert t._run_reading({}) is True
+    assert order == ["browse", ("claim", "post_view")]
+
+
+def test_run_reading_skips_when_done(monkeypatch):
+    """status==1 已领取：不发任何请求"""
+    api = _FakeApi({})
+    t = _transport(api)
+    monkeypatch.setattr(
+        t, "_browse_community_article", lambda: pytest.fail("不应浏览")
+    )
+    assert t._run_reading({"post_view": {"status": 1}}) is True
+    assert api.calls == []
+
+
 def test_browse_reports_post_view():
     """浏览文章必须上报 postView，否则服务端不会把 post_view 置为已完成"""
     api = _FakeApi(
