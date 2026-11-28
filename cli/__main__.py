@@ -175,6 +175,12 @@ def main():
 
     subparsers = parser.add_subparsers(dest="command", metavar="<命令>", prog="jqcli")
 
+    def _cn_help(p):
+        """把 argparse 自带的 -h 说明换成中文，与顶层保持一致。"""
+        for action in p._actions:
+            if action.dest == "help":
+                action.help = "显示帮助并退出"
+
     def _add_global_flags(p):
         """给子解析器添加全局 flags(仅限非 mode 相关的;mode 相关 flag 在顶层定义,避免 argparse 重复定义冲突)
 
@@ -332,7 +338,7 @@ Agent / CI（一次性配齐，不提问）：
                     "account_0.username。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
-  jqcli config                                   # 列出全部配置项（敏感值脱敏）
+  jqcli config                                   # 列出全部配置项（敏感值明文）
   jqcli config get jqtools.feishu                # 查看单项
   jqcli config set jqtools.feishu true           # 开启飞书告警
   jqcli config set paths.hk_img_path img/hk.png  # 改验证码图片路径
@@ -341,26 +347,26 @@ Agent / CI（一次性配齐，不提问）：
   jqcli config edit                              # 交互逐项编辑
   jqcli config path                              # 配置文件路径与权限
 
-敏感值默认脱敏显示，加 --show-secrets 查看明文。
+敏感值默认显示明文（只有本机可见），加 --mask 可隐藏。
 """,
     )
-    config_parser.add_argument("--show-secrets", action="store_true", help="显示敏感值明文")
+    config_parser.add_argument("--mask", action="store_true", help="隐藏敏感值（默认显示明文）")
     config_parser.add_argument("--verbose", action="store_true", help="附加每项的用途说明")
     _add_global_flags(config_parser)
-    config_sub = config_parser.add_subparsers(dest="config_action")
+    config_sub = config_parser.add_subparsers(dest="config_action", metavar="<动作>")
     config_parser.set_defaults(func=run_config_list)
 
     config_list = config_sub.add_parser(
         "list", help="列出全部配置项",
-        description="按分组列出全部配置项；未设置的项显示默认值，敏感值脱敏。",
+        description="按分组列出全部配置项；未设置的项显示默认值，敏感值明文显示。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
   jqcli config list                 # 人类可读
   jqcli config list --json          # 结构化输出（脚本用）
-  jqcli config list --show-secrets  # 显示明文
+  jqcli config list --mask          # 隐藏敏感值
 """,
     )
-    config_list.add_argument("--show-secrets", action="store_true", help="显示敏感值明文")
+    config_list.add_argument("--mask", action="store_true", help="隐藏敏感值（默认显示明文）")
     config_list.add_argument("--verbose", action="store_true", help="附加每项的用途说明")
     _add_global_flags(config_list)
     config_list.set_defaults(func=run_config_list)
@@ -375,7 +381,7 @@ Agent / CI（一次性配齐，不提问）：
 """,
     )
     config_get.add_argument("key", help="配置键，形如 section.option")
-    config_get.add_argument("--show-secrets", action="store_true", help="显示敏感值明文")
+    config_get.add_argument("--mask", action="store_true", help="隐藏敏感值（默认显示明文）")
     _add_global_flags(config_get)
     config_get.set_defaults(func=run_config_get)
 
@@ -392,7 +398,7 @@ Agent / CI（一次性配齐，不提问）：
     )
     config_set.add_argument("key", help="配置键，形如 section.option")
     config_set.add_argument("value", help="新值")
-    config_set.add_argument("--show-secrets", action="store_true", help="回显时显示明文")
+    config_set.add_argument("--mask", action="store_true", help="回显时隐藏敏感值")
     _add_global_flags(config_set)
     config_set.set_defaults(func=run_config_set)
 
@@ -415,10 +421,10 @@ Agent / CI（一次性配齐，不提问）：
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
   jqcli config edit                 # 逐项编辑
-  jqcli config edit --show-secrets  # 敏感项显示明文
+  jqcli config edit --mask          # 敏感项隐藏
 """,
     )
-    config_edit.add_argument("--show-secrets", action="store_true", help="敏感项显示明文")
+    config_edit.add_argument("--mask", action="store_true", help="敏感项隐藏")
     config_edit.add_argument("--all", action="store_true", help="未开启功能的配置项也强制编辑")
     _add_global_flags(config_edit)
     config_edit.set_defaults(func=run_config_edit)
@@ -434,6 +440,9 @@ Agent / CI（一次性配齐，不提问）：
     )
     _add_global_flags(config_path)
     config_path.set_defaults(func=run_config_path)
+    for _p in (config_parser, config_list, config_get, config_set,
+               config_unset, config_edit, config_path):
+        _cn_help(_p)
 
     # auth
     auth_parser = subparsers.add_parser(

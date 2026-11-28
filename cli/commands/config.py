@@ -52,10 +52,15 @@ def _json_dump(payload: dict) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def _show_secrets(args) -> bool:
+    """默认显示明文；只有显式 --mask 才隐藏敏感值。"""
+    return not bool(getattr(args, "mask", False))
+
+
 # ===== list =====
 
 def run_config_list(args) -> int:
-    show_secrets = bool(getattr(args, "show_secrets", False))
+    show_secrets = _show_secrets(args)
     verbose = bool(getattr(args, "verbose", False))
     rows = config_spec.snapshot(show_secrets=show_secrets)
     if args.json:
@@ -71,8 +76,8 @@ def run_config_list(args) -> int:
     status = _path_status()
     print(f"配置文件: {status['path']}" + ("" if status["exists"] else "（尚未创建）"))
     _print_grouped(rows, verbose=verbose)
-    if any(r["secret"] for r in rows) and not show_secrets:
-        print("\n敏感值已脱敏，加 --show-secrets 查看明文")
+    if any(r["secret"] for r in rows) and show_secrets:
+        print("\n敏感值按明文显示，加 --mask 可隐藏")
     print("\n用 jqcli config get <键> 查看单项，jqcli config set <键> <值> 修改")
     return 0
 
@@ -89,7 +94,7 @@ def run_config_get(args) -> int:
 
     config, _, _ = _load()
     value, explicit = config_spec.read_value(config, setting)
-    shown = config_spec.mask(setting, value, show_secrets=bool(args.show_secrets))
+    shown = config_spec.mask(setting, value, show_secrets=_show_secrets(args))
     if args.json:
         _json_dump({
             "key": setting.full_key,
@@ -132,7 +137,7 @@ def run_config_set(args) -> int:
         print(f"设置失败: {exc}")
         return 1
 
-    shown = config_spec.mask(setting, normalized, show_secrets=bool(args.show_secrets))
+    shown = config_spec.mask(setting, normalized, show_secrets=_show_secrets(args))
     print(f"已设置 {setting.full_key} = {shown}")
     print(f"写入 {path}")
     return 0
@@ -210,14 +215,14 @@ def _edit_one(config, setting, *, show_secrets: bool) -> str:
     if not config.has_section(setting.section):
         config.add_section(setting.section)
     config.set(setting.section, setting.key, normalized)
-    print(f"  → {config_spec.mask(setting, normalized)}")
+    print(f"  → {config_spec.mask(setting, normalized, show_secrets=show_secrets)}")
     return "changed"
 
 
 def run_config_edit(args) -> int:
     config, accounts, _ = _load()
     edit_all = bool(getattr(args, "all", False))
-    show_secrets = bool(getattr(args, "show_secrets", False))
+    show_secrets = _show_secrets(args)
 
     settings = [s for s in config_spec.all_settings(accounts)
                 if not s.section.startswith("account_")]
@@ -240,7 +245,10 @@ def run_config_edit(args) -> int:
             quit_early = True
         elif action == "changed":
             value, _ = config_spec.read_value(config, setting)
-            changed.append(f"{setting.full_key} = {config_spec.mask(setting, value)}")
+            changed.append(
+                f"{setting.full_key} = "
+                f"{config_spec.mask(setting, value, show_secrets=show_secrets)}"
+            )
 
     for setting in first_pass:
         if quit_early:

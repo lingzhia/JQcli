@@ -340,7 +340,7 @@ jqcli setup --no-jqtools-upload   # 只存配置，不上传库
 `setup` 负责一次性初始化，`config` 负责日常改配置：不发网络请求、不需要登录。
 
 ```bash
-jqcli config                                   # 列出全部配置项（敏感值脱敏）
+jqcli config                                   # 列出全部配置项（敏感值明文）
 jqcli config list --json --verbose             # 结构化 + 每项用途说明
 jqcli config get jqtools.feishu                # 查看单项
 jqcli config set jqtools.feishu true           # 布尔项接受 true/false/yes/no/1/0
@@ -353,7 +353,7 @@ jqcli config path                              # 配置文件路径、是否存�
 ```
 
 键统一写成 `section.option`，覆盖 `[settings]`、`[paths]`、`[transport]`（预留项）、
-`[jqtools]`、`[account_N]` 全部配置。敏感项默认脱敏，`--show-secrets` 才显示明文。
+`[jqtools]`、`[account_N]` 全部配置。敏感项默认**明文显示**（本机命令行，配置本身就是给人看和维护的），需要隐藏时加 `--mask`。
 校验失败退出码为 1；账号字段不支持 `unset`（清空账号用 `jqcli auth delete`）。
 
 ### 4.1 积分任务

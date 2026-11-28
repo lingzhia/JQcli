@@ -29,7 +29,7 @@ def _seed_config(tmp_path, text=""):
 
 
 def _args(**kwargs):
-    base = {"json": False, "show_secrets": False, "verbose": False, "all": False}
+    base = {"json": False, "mask": False, "verbose": False, "all": False}
     base.update(kwargs)
     return argparse.Namespace(**base)
 
@@ -90,7 +90,8 @@ def test_validate_choice_rejects_unknown():
     assert config_spec.validate(setting, "") == ("", None)
 
 
-def test_mask_hides_secret_by_default():
+def test_mask_helper_hides_only_when_asked():
+    """底层 mask() 的默认是隐藏；是否明文由 CLI 层（默认明文）决定。"""
     setting = config_spec.find_setting("jqtools.feishu_app_secret")
     assert config_spec.mask(setting, "supersecret") == "supe****"
     assert config_spec.mask(setting, "supersecret", show_secrets=True) == "supersecret"
@@ -157,17 +158,18 @@ def test_list_json_lists_items_and_secret_flag(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert '"items"' in out
     assert '"settings.active_index"' in out
-    assert '"secret_shown": false' in out
+    assert '"secret_shown": true' in out
 
 
-def test_list_hides_secret_until_flag(monkeypatch, tmp_path, capsys):
+def test_list_shows_secret_by_default_and_mask_hides(monkeypatch, tmp_path, capsys):
+    """本机 CLI 默认直接显示明文，--mask 才隐藏。"""
     _setup_home(monkeypatch, tmp_path)
     config_cmd.run_config_set(_args(key="jqtools.feishu_app_secret", value="supersecret"))
     capsys.readouterr()
     config_cmd.run_config_list(_args())
-    assert "supersecret" not in capsys.readouterr().out
-    config_cmd.run_config_list(_args(show_secrets=True))
     assert "supersecret" in capsys.readouterr().out
+    config_cmd.run_config_list(_args(mask=True))
+    assert "supersecret" not in capsys.readouterr().out
 
 
 def test_account_fields_appear_when_account_exists(monkeypatch, tmp_path):

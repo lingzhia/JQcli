@@ -160,7 +160,7 @@ jqcli query             # 查询当前积分
 ### 配置管理
 
 ```bash
-jqcli config                                  # 列出全部配置项（敏感值脱敏）
+jqcli config                                  # 列出全部配置项（敏感值明文）
 jqcli config get jqtools.feishu               # 查看单项
 jqcli config set jqtools.feishu true          # 修改单项（按功能开关）
 jqcli config set account_0.username 15500000000

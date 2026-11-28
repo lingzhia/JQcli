@@ -12,9 +12,9 @@ section 名、键名，还要自己处理 600 权限、敏感值、合法性，�
 ## 命令集
 
 ```bash
-jqcli config                     # 等价 config list：列出全部配置项（敏感值脱敏）
-jqcli config list [--json] [--show-secrets]
-jqcli config get settings.active_index [--show-secrets]
+jqcli config                     # 等价 config list：列出全部配置项（敏感值明文）
+jqcli config list [--json] [--mask]
+jqcli config get settings.active_index [--mask]
 jqcli config set paths.hk_img_path img/hk.png
 jqcli config set jqtools.feishu true
 jqcli config set account_0.name 主力
@@ -51,11 +51,13 @@ jqcli config path                # 配置文件路径 + 是否存在 + 权限
 
 `set` 失败时退出码 1，错误只说明哪条规则不满足，不打印原值（可能是密钥）。
 
-## 脱敏
+## 明文与 --mask
 
 `secret=True` 的项（飞书 secret、各桥 token/api_key、账号 password、
-transport.http_cookie）默认显示 `abcd****`；`--show-secrets` 才明文，且该
-flag 会在 `list --json` 里如实反映（`"secret_shown": true`）。
+transport.http_cookie）默认**明文显示**；加 `--mask` 才显示 `abcd****`，且该
+flag 会在 `list --json` 里如实反映（默认 `"secret_shown": true`，`--mask` 时为 false）。
+
+理由：这是本机命令行工具，配置的用途就是给人看和改；脱敏只在需要贴屏/截图时按需开启。
 
 ## 与 setup / auth 的关系
 
