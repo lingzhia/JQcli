@@ -11,7 +11,24 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest  # noqa: E402
+
 from api.transport.http_transport import HttpTransport  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _stub_slider(monkeypatch):
+    """默认让滑块求解成功：领奖请求现在总是先解验证码（与浏览器同序）"""
+    from core import slider
+
+    monkeypatch.setattr(slider, "check_dependencies", lambda: "")
+    monkeypatch.setattr(
+        slider,
+        "solve",
+        lambda *a, **k: slider.SolveResult(
+            ok=True, token="vc-0", axis_x=1, score=0.99
+        ),
+    )
 
 
 class _Log:
@@ -81,16 +98,24 @@ def test_task_pending_reads_status():
     tasks = {"login": {"status": 1}, "post_view": {"status": 0}}
     assert HttpTransport._task_pending(tasks, "login") is False
     assert HttpTransport._task_pending(tasks, "post_view") is True
-    assert HttpTransport._task_pending(tasks, "unknown") is False
+    # 浏览器实测：未签到时 login 键根本不存在（签到成功后才出现），缺失＝待办
+    assert HttpTransport._task_pending(tasks, "unknown") is True
 
 
 # ---------------------------------------------------------------- 签到 / 阅读
 
 
-def test_run_checkin_skips_when_task_absent():
-    """没有 login 任务（如新账号）视为无需签到"""
-    t = _transport(_FakeApi())
+def test_run_checkin_claims_when_task_absent():
+    """taskList 里没有 login 键 = 未签到，必须发起领取（不能谎报已完成）"""
+    api = _FakeApi(
+        {
+            "/user/account/getToken": {"code": "00000", "data": {"token": "t" * 64}},
+            "/credits/task/receiveCredits": {"code": "00000", "data": []},
+        }
+    )
+    t = _transport(api)
     assert t._run_checkin({}) is True
+    assert any(c[1] == "/credits/task/receiveCredits" for c in api.calls)
 
 
 def test_run_checkin_skips_when_already_done():
@@ -98,7 +123,7 @@ def test_run_checkin_skips_when_already_done():
     assert t._run_checkin({"login": {"status": 1}}) is True
 
 
-def test_claim_credits_success_without_slider():
+def test_claim_credits_sends_appkey_and_validecode():
     api = _FakeApi(
         {
             "/user/account/getToken": {"code": "00000", "data": {"token": "t" * 64}},
@@ -111,38 +136,25 @@ def test_claim_credits_success_without_slider():
     assert msg == "领取成功"
     # 请求体必须带 token / appSecret / ruleKey
     body = [c[2].get("data") for c in api.calls if c[1] == "/credits/task/receiveCredits"][0]
-    assert set(body) >= {"token", "appSecret", "ruleKey"}
+    # 浏览器实测字段名是 appKey（不是 token），且与滑块 token 一次发出
+    assert set(body) >= {"appKey", "appSecret", "ruleKey", "valideCode"}
+    assert body["appKey"] == "t" * 64
     assert body["ruleKey"] == "login"
+    assert body["valideCode"] == "vc-0"
 
 
-def test_claim_credits_retries_with_validecode(monkeypatch):
-    """首次返回需要验证码时，求解后带 valideCode 重试"""
-    from core import slider
-
-    calls = {"n": 0}
-
-    def receive(method, path):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return {"code": "20000", "msg": "服务验证失败,请重新验证"}
-        return {"code": "00000", "data": None}
-
+def test_claim_credits_treats_already_signed_as_success():
+    """重复签到返回「今日已签到!」是业务结果，不是失败"""
     api = _FakeApi(
         {
             "/user/account/getToken": {"code": "00000", "data": {"token": "t" * 64}},
-            "/credits/task/receiveCredits": receive,
+            "/credits/task/receiveCredits": {"code": "20000", "msg": "今日已签到!"},
         }
     )
-    monkeypatch.setattr(
-        slider, "solve",
-        lambda *a, **k: slider.SolveResult(ok=True, token="vc-1", axis_x=10, score=0.99),
-    )
     t = _transport(api)
-    ok, _ = t._claim_credits("login")
+    ok, msg = t._claim_credits("login")
     assert ok is True
-    posts = [c[2].get("data") for c in api.calls if c[1] == "/credits/task/receiveCredits"]
-    assert "valideCode" not in posts[0]
-    assert posts[1]["valideCode"] == "vc-1"
+    assert "已签到" in msg
 
 
 def test_claim_credits_fails_when_slider_fails(monkeypatch):
@@ -184,7 +196,7 @@ def test_run_score_task_full_flow(monkeypatch):
         {
             "/credits/task/getTaskInfo": {
                 "code": "00000",
-                "data": {"taskList": {"login": {"status": 0}}},
+                "data": {"taskList": {}},
             },
             "/user/account/getUserInfo": {"code": "00000", "data": {"amount": 100}},
             "/user/account/getToken": {"code": "00000", "data": {"token": "t" * 64}},

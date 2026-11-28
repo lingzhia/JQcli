@@ -1245,28 +1245,36 @@ class HttpTransport:
 
     @staticmethod
     def _task_pending(tasks: dict, key: str) -> bool:
-        """任务是否还未完成（status != 1）"""
+        """任务是否还需要处理。
+
+        浏览器实测：`login`（签到）项**只在签到成功后才会出现在 taskList 里**，
+        未签到时该键完全缺失。所以"缺失"必须视为"未完成"，否则会谎报已完成。
+        """
         task = tasks.get(key)
         if not isinstance(task, dict):
-            return False
+            return True
         try:
             return int(task.get("status") or 0) != 1
         except (TypeError, ValueError):
-            return False
+            return True
 
     def _run_checkin(self, tasks: dict) -> bool:
-        """签到：无 login 任务或已完成时视为成功"""
-        if "login" not in tasks or not self._task_pending(tasks, "login"):
+        """签到：login 已完成才跳过；缺失（未签到）或未完成则领取"""
+        if not self._task_pending(tasks, "login"):
             return True
-        ok, _ = self._claim_credits("login")
+        ok, msg = self._claim_credits("login")
+        if not ok:
+            self._log.warning(f"[HttpTransport] 签到失败: {msg}")
         return ok
 
     def _run_reading(self, tasks: dict) -> bool:
-        """阅读文章领积分：无 post_view 任务或已完成时视为成功"""
-        if "post_view" not in tasks or not self._task_pending(tasks, "post_view"):
+        """阅读文章领积分：post_view 已完成才跳过；缺失或未完成则浏览后领取"""
+        if not self._task_pending(tasks, "post_view"):
             return True
         self._browse_community_article()
-        ok, _ = self._claim_credits("post_view")
+        ok, msg = self._claim_credits("post_view")
+        if not ok:
+            self._log.warning(f"[HttpTransport] 阅读领积分失败: {msg}")
         return ok
 
     def _browse_community_article(self) -> None:
@@ -1283,6 +1291,23 @@ class HttpTransport:
         except (ApiError, NetworkError) as e:
             self._log.info(f"[HttpTransport] 浏览社区文章失败（不影响领取尝试）: {e}")
 
+    @staticmethod
+    def _credit_result(resp: Any) -> tuple[bool, str]:
+        """解释 receiveCredits 的响应。
+
+        浏览器实测：签到成功返回 ``{"code":"00000","data":[]}``；重复领取返回
+        ``{"code":"20000","msg":"今日已签到!"}``（业务性拒绝，不是失败）。
+        """
+        if not isinstance(resp, dict):
+            return False, "领取失败"
+        code = str(resp.get("code") or "")
+        msg = str(resp.get("msg") or "")
+        if code == "00000":
+            return True, "领取成功"
+        if any(k in msg for k in ("已签到", "已领取", "已完成")):
+            return True, msg
+        return False, msg or "领取失败"
+
     def _claim_credits(self, rule_key: str) -> tuple[bool, str]:
         """领取某项积分奖励，需要时自动求解滑块验证码"""
         from core import slider
@@ -1291,22 +1316,17 @@ class HttpTransport:
         if not token:
             return False, "获取积分 token 失败"
 
+        # 浏览器实测的字段名是 appKey（不是 token）：appKey=getToken 返回的 token，
+        # appSecret=token 三段重排后取 md5，ruleKey=任务键，valideCode=滑块 token
         form = {
-            "token": token,
+            "appKey": token,
             "appSecret": self._derive_app_secret(token),
             "ruleKey": rule_key,
         }
+        # 浏览器实测顺序：点击签到/领取 → 先弹滑块 → 通过后**只发一次**
+        # receiveCredits（带 valideCode）。不存在"先无验证码试探、失败再重试"，
+        # 多发一个必然失败的请求反而是机器人特征。
         referer = f"{self._http.api_base}{self._SCORE_PAGE}"
-        resp = self._http.post(
-            "/credits/task/receiveCredits",
-            data=form,
-            _accept_kind="axios",
-            headers={"Referer": referer},
-        )
-        if isinstance(resp, dict) and resp.get("code") == "00000":
-            return True, "领取成功"
-
-        # 服务端要求滑块验证：求解后带上 valideCode 重试
         solved = slider.solve(self._http, referer=referer, attempts=3)
         if not solved.ok:
             return False, solved.message
@@ -1319,10 +1339,7 @@ class HttpTransport:
             _accept_kind="axios",
             headers={"Referer": referer},
         )
-        if isinstance(resp, dict) and resp.get("code") == "00000":
-            return True, "领取成功"
-        msg = (resp or {}).get("msg") if isinstance(resp, dict) else ""
-        return False, str(msg or "领取失败")
+        return self._credit_result(resp)
 
     def _fetch_credit_token(self) -> str:
         """领取积分用的 token"""

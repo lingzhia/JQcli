@@ -71,6 +71,32 @@ class TransportDispatcher:
 实现集中在 `core/slider.py`（滑块）与 `api/transport/http_transport.py`（`login_with_password` 的 105 分支、`run_score_task`）。
 残留的自然风险是服务端风控（限频、行为指纹），靠 `FALLBACK_WHITELIST` 的浏览器兜底处理，而非硬编码浏览器路径。
 
+#### 签到协议（2026-11-28 浏览器实测，非推测）
+
+用 Playwright 真实点击「签到」→ 拖动滑块 → 抓到的完整请求：
+
+```
+POST /common/verifyCode/captchar          （取图）
+POST /common/verifyCode/validate  axisX=236
+  → {"result":true,"token":"b007d3400b1a85d13400229dc23a97de","action":"normal"}
+POST /credits/task/receiveCredits
+  appKey=f1e1a6777749718b62e3bd2e229d8cc6304397aab17f5219fc292cc7ddf79059
+  appSecret=e9b1e748a841baa91c1b837aa527dc05
+  ruleKey=login
+  valideCode=b007d3400b1a85d13400229dc23a97de
+  → {"data":[],"status":"0","code":"00000","msg":""}
+```
+
+三个必须知道的细节：
+
+1. **字段名是 `appKey`，不是 `token`**。发错字段名时服务端不报参数错误，而是返回
+   `20000 "Are You Ok!"`（风控话术），极难排查。
+2. `appSecret = md5(token[r:] + token[n:r] + token[:n])`，其中 `n = L - ⌊2L/3⌋`、
+   `r = L - ⌊L/3⌋`。已用真实请求逐字节核对通过。
+3. **`taskList.login` 只在签到成功后才出现**；未签到时该键完全缺失。因此「查不到 login」
+   必须视为「未签到」，不能视为「已完成」（早期实现据此谎报"签到已完成"）。
+   重复签到返回 `{"code":"20000","msg":"今日已签到!"}`，属业务结果而非失败。
+
 ### 修改名单
 
 ```python
