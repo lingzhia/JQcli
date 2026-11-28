@@ -1159,10 +1159,10 @@ Agent / CI（一次性配齐，不提问）：
             args.backtest_id = None
             args.command_or_file = args.target
 
-    # 默认执行 score
+    # 无参数时等价于 jqcli -h
     if not args.command:
-        args.command = "score"
-        args.func = run_score
+        parser.print_help()
+        return 0
 
     # 根据子命令选择处理函数
     if hasattr(args, "subcommand") and args.subcommand:

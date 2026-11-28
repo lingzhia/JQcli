@@ -172,3 +172,24 @@ def test_subcommand_global_group_appears_after_business_options():
         "backtest -h 「全局选项」出现在「回测参数」前面,顺序不对。"
         "\n应保持调用顺序:业务参数 add_argument → _add_global_flags。"
     )
+
+
+def _run_bare():
+    """不带任何参数运行 jqcli（历史 bug：默认执行 score，会拉起浏览器）。"""
+    cmd = [JQCLI_BIN] if JQCLI_BIN else [sys.executable, "-m", "cli"]
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        cwd=_REPO_ROOT,
+        env={**os.environ, "PYTHONWARNINGS": "ignore"},
+    )
+
+
+def test_bare_invocation_prints_help():
+    """空参数等价于 jqcli -h：退出码 0、输出帮助，而不是跑去执行 score。"""
+    r = _run_bare()
+    assert r.returncode == 0, f"jqcli 空参数退出码 {r.returncode}:\n{r.stderr}"
+    assert "usage:" in r.stdout, "空参数没有打印 usage"
+    assert "setup" in r.stdout and "backtest" in r.stdout, "空参数没有打印命令列表"
