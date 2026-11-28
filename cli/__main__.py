@@ -136,6 +136,8 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""常用示例：
   jqcli score                              # 执行每日积分任务
+  jqcli config list                        # 查看全部配置项
+  jqcli config set jqtools.feishu true     # 开启某功能（如飞书告警）
   jqcli auth status                        # 检查当前登录状态
   jqcli strategies list                    # 列出所有策略
   jqcli strategies run my_strategy         # 运行策略回测
