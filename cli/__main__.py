@@ -67,6 +67,9 @@ from cli.commands.auth import (
 from cli.commands.tools import (
     run_tools_check, run_tools_show, run_tools_config, run_tools_upload,
 )
+from cli.commands.probe import (
+    run_probe_list, run_probe_show, run_probe_record, run_probe_compare,
+)
 from cli.commands.config import (
     run_config_list, run_config_get, run_config_set,
     run_config_unset, run_config_edit, run_config_path,
@@ -529,6 +532,83 @@ Agent / CI（一次性配齐，不提问）：
 
     for _p in (tools_parser, tools_check, tools_show, tools_config, tools_upload):
         _cn_help(_p)
+
+    # probe：浏览器规格录制与 HTTP 对照
+    probe_parser = subparsers.add_parser(
+        "probe", help="浏览器规格录制与 HTTP 对照",
+        description="把浏览器实现当作「人类操作的可执行规格」：录制真实浏览器的请求序列作为基线，"
+                    "再跑纯 HTTP 实现与基线比对，暴露实现偏离规格的地方。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli probe list                       # 已登记的规格与基线状态
+  jqcli probe show run_score_task        # 打开哪个地址、点哪些按钮、必须发哪些请求
+  jqcli probe record run_score_task --yes    # 浏览器真实跑一遍，写基线
+  jqcli probe compare run_score_task --yes   # HTTP 跑一遍，与基线比对
+""",
+    )
+    _add_global_flags(probe_parser)
+    probe_sub = probe_parser.add_subparsers(dest="probe_action", metavar="<动作>")
+    probe_parser.set_defaults(func=run_probe_list)
+
+    probe_list = probe_sub.add_parser(
+        "list", help="列出已登记的规格与基线状态",
+        description="列出可对照的操作、真实动作摘要、是否有基线、副作用。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli probe list
+  jqcli probe list --json
+""",
+    )
+    _add_global_flags(probe_list)
+    probe_list.set_defaults(func=run_probe_list)
+
+    probe_show = probe_sub.add_parser(
+        "show", help="打印某个操作的人类动作记录",
+        description="打印规格：进入哪个地址、要点哪些按钮、HTTP 实现必须发出哪些请求。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli probe show run_score_task
+  jqcli probe show run_score_task --json
+""",
+    )
+    probe_show.add_argument("op", help="操作名（见 jqcli probe list）")
+    _add_global_flags(probe_show)
+    probe_show.set_defaults(func=run_probe_show)
+
+    probe_record = probe_sub.add_parser(
+        "record", help="用真实浏览器录制基线",
+        description="用独立浏览器（不接管已开的 Chrome）执行一次该操作，抓取 joinquant "
+                    "XHR/fetch 请求，归一化后写入 probe/baselines/<op>.json。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli probe record run_score_task          # 只打印副作用提示
+  jqcli probe record run_score_task --yes    # 真执行并录制
+""",
+    )
+    probe_record.add_argument("op", help="操作名（见 jqcli probe list）")
+    probe_record.add_argument("--yes", action="store_true", help="确认执行（会真实改变账户状态）")
+    _add_global_flags(probe_record)
+    probe_record.set_defaults(func=run_probe_record)
+
+    probe_compare = probe_sub.add_parser(
+        "compare", help="HTTP 实现与基线比对",
+        description="用纯 HTTP 执行一次该操作，抓取它发出的请求，与浏览器基线比对，"
+                    "输出缺失/多余/字段不符/顺序四类差异。missing 或 field 非空退出码 1。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  jqcli probe compare run_score_task           # 只打印副作用提示
+  jqcli probe compare run_score_task --yes     # 真执行并对照
+  jqcli probe compare run_score_task --yes --json
+""",
+    )
+    probe_compare.add_argument("op", help="操作名（见 jqcli probe list）")
+    probe_compare.add_argument("--yes", action="store_true", help="确认执行（会真实改变账户状态）")
+    _add_global_flags(probe_compare)
+    probe_compare.set_defaults(func=run_probe_compare)
+
+    for _p in (probe_parser, probe_list, probe_show, probe_record, probe_compare):
+        _cn_help(_p)
+
 
     # auth
     auth_parser = subparsers.add_parser(

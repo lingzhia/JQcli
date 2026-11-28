@@ -114,6 +114,8 @@ class ApiClient:
         self._last_send_time = 0.0
         # P7：会话级请求计数器（首请求 vs 后续）
         self._request_seq = 0
+        # probe 对照用：可选回调 (method, path, data, params)，默认 None 零开销
+        self._tap = None
         # P2：尝试启用 HTTP/2（匹配 Chrome 默认协议），h2 未安装时降级 HTTP/1.1
         use_http2 = True
         try:
@@ -549,6 +551,14 @@ class ApiClient:
             self._log.warning(f"清空 joinquant jar 失败: {e}")
 
     def _send(self, method: str, path: str, *, follow_redirects: bool = False, **kwargs: Any) -> httpx.Response:
+        # probe 对照（designs/11-browser-as-spec.md）：记录"要发的请求"，不关心响应。
+        # 放在最前面是为了抓原始意图——后面会注入 token/ajax，归一化时这些都会被忽略。
+        tap = self._tap
+        if tap is not None:
+            try:
+                tap(method, path, kwargs.get("data"), kwargs.get("params"))
+            except Exception:  # 录制异常绝不影响业务
+                pass
         # P6：会话级最小请求间隔（毫秒），避免连续请求零间隔的机器人节奏
         # 真实用户操作之间有自然延迟（点击、滚动、读取响应）
         if self._last_send_time > 0:

@@ -1,4 +1,4 @@
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 import configparser
 import json
 import time
@@ -55,6 +55,29 @@ class PlaywrightManager:
         self.page = None
         self._headless = False
         self._is_cookie_mode = False  # 标记是否为 Cookie 模式
+
+    # ---------------------------------------------------------------- 启动
+    def _launch_persistent_context(self, **kwargs):
+        """启动 chromium 持久化 context，缺 playwright 自带浏览器时回退系统 Chrome。
+
+        本机常见情况：只装了系统 Chrome、没跑 `playwright install chromium`，
+        此时 launch 会抛 "Executable doesn't exist at .../chrome-headless-shell"。
+        回退到 channel="chrome" 复用已安装的 Google Chrome，行为与真实浏览器一致。
+        """
+        channel = os.environ.get("JQCLI_PLAYWRIGHT_CHANNEL", "").strip()
+        if channel:
+            kwargs["channel"] = channel
+        try:
+            return self.playwright.chromium.launch_persistent_context(**kwargs)
+        except PlaywrightError as exc:
+            message = str(exc)
+            if channel or "Executable doesn't exist" not in message:
+                raise
+            self._log.warning(
+                "[Playwright] 未找到 playwright 自带 Chromium，回退到系统 Chrome；"
+                "如需内置浏览器请执行 playwright install chromium"
+            )
+            return self.playwright.chromium.launch_persistent_context(channel="chrome", **kwargs)
 
     def init_webdriver(self, debugger_address=None, headless=True):
         """初始化浏览器
@@ -212,7 +235,7 @@ class PlaywrightManager:
             # 回退到 Playwright 内置 Chrome
             self._log.info(f"[Playwright] 未找到系统 Chrome，使用 Playwright 内置 Chrome")
             user_agent = random.choice(USER_AGENTS)
-            self.context = self.playwright.chromium.launch_persistent_context(
+            self.context = self._launch_persistent_context(
                 headless=headless,
                 user_data_dir=user_data_dir,
                 user_agent=user_agent,
@@ -396,7 +419,7 @@ class PlaywrightManager:
 
         # 创建新的 isolated context（不是 CDP 连接）
         user_agent = random.choice(USER_AGENTS)
-        self.context = self.playwright.chromium.launch_persistent_context(
+        self.context = self._launch_persistent_context(
             headless=headless,
             user_data_dir=None,  # cookie 模式不需要持久化 user_data
             user_agent=user_agent,

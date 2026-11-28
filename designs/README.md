@@ -17,6 +17,7 @@
 | [08-jqtools-config.md](08-jqtools-config.md) | jqtools 库配置怎么由 jqcli 按功能开关收集、注入并上传 | 配置管理 |
 | [09-config-command.md](09-config-command.md) | `jqcli config` 如何统一查看/编辑全部配置项 | 配置管理 |
 | [10-tools-command.md](10-tools-command.md) | `jqcli tools` 如何检查、补充配置并上传自定义库 | 自定义库 |
+| [11-browser-as-spec.md](11-browser-as-spec.md) | 浏览器操作如何当作「人类操作规格」被录制，并用 `jqcli probe` 与 HTTP 实现对照 | **HTTP 实现对照基准** |
 
 ## 与其他文档的边界
 

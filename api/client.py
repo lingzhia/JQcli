@@ -163,6 +163,8 @@ class JQClient:
         # 网络抓取配置
         self._trace_network = trace_network
         self._har_path: str | None = None
+        #: probe 对照用（designs/11-browser-as-spec.md）：记录本次会话发出的 HTTP 请求
+        self._probe_tap = None
 
     def _init_transports(self):
         """初始化运输层（lazy初始化，浏览器登录后调用）"""
@@ -414,6 +416,7 @@ class JQClient:
                 cookie_refresher=self._make_cookie_refresher(),
                 on_cookie_change=self._make_on_cookie_change(),
             )
+            self._http._tap = getattr(self, "_probe_tap", None)
             # 同时初始化 HTTP transport
             from api.transport.http_transport import HttpTransport
             self._http_transport = HttpTransport(
@@ -436,6 +439,8 @@ class JQClient:
             return ApiResult.err("HTTP 登录需要用户名和密码", operation="login")
 
         login_http = ApiClient("https://www.joinquant.com", timeout=30)
+        # 登录用的是独立的一次性 client，probe 对照也要能看到它发的请求
+        login_http._tap = getattr(self, "_probe_tap", None)
         from api.transport.http_transport import HttpTransport
         transport = HttpTransport(login_http, self._log, username=self._username)
         try:

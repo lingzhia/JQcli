@@ -39,6 +39,12 @@ SUBPATHS = [
     ["tools", "show"],
     ["tools", "config"],
     ["tools", "upload"],
+    # probe 子命令(全部)
+    ["probe"],
+    ["probe", "list"],
+    ["probe", "show"],
+    ["probe", "record"],
+    ["probe", "compare"],
     ["score"],
     ["query"],
     # auth 子命令(全部)

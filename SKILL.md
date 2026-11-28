@@ -147,6 +147,7 @@ for code, pos in positions.items():
 | 策略管理 | `jqcli strategies <子命令>` |
 | 研究环境 | `jqcli research <子命令>` |
 | 自定义库（检查/配置/上传） | `jqcli tools <子命令>` |
+| 浏览器规格录制 / HTTP 对照 | `jqcli probe <子命令>` |
 | 社区浏览/克隆 | `jqcli community {latest\|detail\|clone-strategy}` |
 | 账号管理 | `jqcli auth <子命令>` |
 | 模式选择（顶层） | `--http` / `--cdp`（默认）/ `--browser`（同 `--cdp`）/ `--trace-network` |
@@ -157,6 +158,22 @@ for code, pos in positions.items():
 jqcli score              # 执行积分任务（签到 + 阅读文章）
 jqcli query             # 查询当前积分
 ```
+
+### 浏览器规格对照（probe）
+
+浏览器那套操作是「人类在网页上该点哪里」的可执行规格，`probe` 把它录成基线，
+再拿 HTTP 实现去对，暴露「HTTP 少发了哪个请求 / 字段名对不对」。
+
+```bash
+jqcli probe list                            # 已登记的规格与基线状态
+jqcli probe show run_score_task             # 该操作进哪个页面、点哪些按钮、必须发哪些请求
+jqcli probe record run_score_task --yes     # 真实浏览器跑一遍，写基线（会改变账户状态）
+jqcli probe compare run_score_task --yes    # HTTP 跑一遍，与基线比对（退出码 1 = 有缺失）
+```
+
+`missing` 只按规格里的**关键请求**判定，`extra` 只提示 HTTP 多发的 POST；
+当日任务已完成时签到/阅读请求本就不会发出，属正常。
+基线落在 `probe/baselines/`，可用 `JQCLI_PROBE_DIR` 指向别处。
 
 ### 配置管理
 

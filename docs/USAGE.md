@@ -285,6 +285,27 @@ CLI 命令分为**纯本地命令**和**网络相关命令**两类：
 | `backtest parse trades <log-file>` | 只解析交易记录 |
 | `backtest parse holdings <log-file>` | 只解析每日持仓 |
 | `config [list\|get\|set\|unset\|edit\|path]` | 查看/修改全部配置项（不联网、无需登录） |
+| `tools [check\|show\|config\|upload]` | 自定义库的配置检查、补充与上传 |
+| `probe [list\|show\|record\|compare]` | 浏览器操作规格录制 + HTTP 实现对照 |
+
+#### probe：拿浏览器当规格
+
+浏览器那套操作不是"备用实现"，而是**人类在网页上该怎么点的可执行规格**。`probe` 把它录成
+基线（请求序列），再让 HTTP 实现对着跑一遍，直接暴露"少发了哪个请求 / 字段名对不对"。
+
+```bash
+jqcli probe list                        # 已登记的操作与基线状态
+jqcli probe show run_score_task         # 进哪个页面、点哪些按钮、必须发哪些请求
+jqcli probe record run_score_task --yes # 真实浏览器跑一遍，写基线（会改变账户状态）
+jqcli probe compare run_score_task --yes# HTTP 跑一遍并与基线比对
+```
+
+- `missing` 只按规格里的**关键请求**判定（基线里混着页面加载的辅助 XHR，不参与判定）；
+  `extra` 只提示 HTTP 多发的 **POST**。
+- 当日任务已完成时签到/阅读请求本就不会发出，此时出现 missing 属正常。
+- 基线在 `probe/baselines/`，可用 `JQCLI_PROBE_DIR` 改位置；两种模式都会真实改变账户状态，
+  所以必须显式 `--yes`。
+- 平台改版后先 `record` 再改 HTTP 实现，顺序别反。
 
 #### 网络相关命令
 
