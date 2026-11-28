@@ -73,7 +73,7 @@ python3 tests/test_qmt_jq_sync.py       # 单文件（多数文件自带 __main_
 - **账号切换**：临时用 `--account N`（必须放子命令前，支持索引/名称/手机号）；`auth switch` 持久改默认账号会污染后续操作，慎用；`--cookies-file` 是底层兜底。
 - **改代码前查调用链**：facade 逻辑分散在 http_transport / browser_transport / transport/* / modules/algorithm/*，用 `lsp` references / `grep` / `.codegraph` 索引查清再改。
 - **危险 flag**：`--use-credit`（扣积分）/ `--browser`/`--cdp`/`--agent`（改 cookie 文件、影响 token 生命周期）必须用户明确指示才用。
-- **命名与 commit**：测试 `test_<feature>.py`、函数 `test_<行为>_<条件>`；commit message `type: 简短描述`（`fix:`/`feat:`/`refactor:`/`docs:`/`chore:`）；Bug 修复/功能/重构/文档 → 自动 commit（**不 push、不 tag**，commit 后报 hash 由用户决定）；临时脚本与 `config.ini`/cookies 不 commit。
+- **命名与 commit**：测试 `test_<feature>.py`、函数 `test_<行为>_<条件>`；commit message `type: 简短描述`（`fix:`/`feat:`/`refactor:`/`docs:`/`chore:`）；Bug 修复/功能/重构/文档 → 自动 commit **并 push 到当前分支**（不 tag，无需询问；push 失败照实报告，不用强制手段）；临时脚本与 `config.ini`/cookies 不 commit。
 
 ## Important Files
 
@@ -94,7 +94,7 @@ python3 tests/test_qmt_jq_sync.py       # 单文件（多数文件自带 __main_
 - **Python >= 3.10**（仅 pyproject 声明；无 venv 提交、无 `.python-version`），开发机 macOS。
 - **依赖**（pyproject 与 requirements.txt 一致）：`httpx[http2]>=0.24`、`h2>=4.0`、`playwright`（chromium 需手动 `playwright install chromium`）、`opencv-python`、`Pillow`、`ddddocr`（验证码）。
 - **包管理**：setuptools；editable 安装为主；`pytest` 未声明在依赖中（依赖环境预装）。
-- **打包**：`[tool.setuptools.packages.find]` 自动发现（`api*/cli*/core*/modules*/transport*`），新增子包无需改 pyproject；`core/config.ini.example` 作为 package-data 随包分发，非 editable 安装首次运行也能生成 `~/.jqcli/config.ini`。`jqcli.egg-info/` 与源码漂移（gitignored，下次构建自动重生成）。
+- **打包**：`[tool.setuptools.packages.find]` 自动发现（`api*/cli*/core*/modules*/transport*/jqtools*`），新增子包无需改 pyproject；`jqtools/tests`、`jqtools/examples` 用 `packages.find.exclude` + `exclude-package-data` 排除，不随 wheel 分发；`core/config.ini.example` 作为 package-data 随包分发，非 editable 安装首次运行也能生成 `~/.jqcli/config.ini`。`jqcli.egg-info/` 与源码漂移（gitignored，下次构建自动重生成）。
 - **外部约束**：配置/状态/cookies 统一落 `~/.jqcli/`；浏览器模式依赖 Playwright（CDP 连已有 Chrome 优先，失败则无头启动）。
 
 ## Testing & QA
