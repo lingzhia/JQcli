@@ -84,7 +84,7 @@ class JQClient:
         headless: bool = True,
         debug: bool = False,
         account: str | None = None,
-        agent: bool = False,
+        agent: bool = True,
         cookies_file: str | None = None,
         mode: Mode = "hybrid",
         trace_network: bool = False,
@@ -95,7 +95,8 @@ class JQClient:
             headless: 是否无头模式运行浏览器
             debug: 是否开启调试模式（保存截图）
             account: 账号名称（account1/account2/account3）
-            agent: 是否使用 Agent 模式（代码管理浏览器生命周期，启动独立 Chrome，加载 cookies）
+            agent: 浏览器路径是否走 agent 模式（默认 True）：Playwright 内置 Chromium、
+                无头、独立 context、用完即关，不依赖系统 Chrome。传 False 走 CDP 开发模式。
             cookies_file: cookies 文件路径（默认从配置读取或使用 joinquant_cookies.json）
             mode: 运输模式，hybrid（默认）/ http / browser
             trace_network: 是否录制浏览器网络请求到 HAR 文件(写入 JQCLI/traces/)

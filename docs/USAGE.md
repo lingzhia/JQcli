@@ -21,15 +21,15 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 |----------|------|
 | **（默认）** | hybrid：HTTP 优先，失败按 `FALLBACK_WHITELIST` 决定是否降级浏览器 |
 | `--http` | 强制 HTTP（失败直接报错，不降级） |
-| `--browser` | 强制浏览器：窗口**可见**，结束后**保留浏览器**（给人看、排查用）。先尝试连本地 9222 上的 Chrome，连不上就自己拉起一个 |
-| `--cdp` | 与 `--browser` 完全等价（同一个 flag 的两个名字） |
+| `--browser` / `--agent` | 强制浏览器（**默认方案**）：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭，不依赖系统 Chrome |
+| `--cdp` | **开发模式**，非常规入口：窗口可见，可接管本地 9222 上的 Chrome（含手动登录的会话），结束后保留浏览器。需要系统 Chrome |
 
 `BROWSER_ONLY_OPERATIONS = {}` — 当前没有浏览器独占操作（积分任务已于 2026-11-28 改为纯 HTTP）。
 `FALLBACK_WHITELIST = {"update_auth", "get_backtest_trades", "get_backtest_positions", "run_score_task"}` — 这些 op 在 hybrid 模式 HTTP 失败时 fallback 浏览器。
 
 **哪些命令必须开浏览器、哪些只是可能降级**，见 README 的「哪些功能必须用浏览器」一节。这里强调两点：
 
-- `login` **不在**白名单里，但 HTTP 登录已能自己解滑块：服务端返回 `105`（登录次数过多）时自动取验证码、模板匹配定位缺口、带 `valideCode` 重放，全过程不开浏览器。只有连续求解失败时才需要 `jqcli --browser auth login` 手动兜底。
+- `login` **不在**白名单里，但 HTTP 登录已能自己解滑块：服务端返回 `105`（登录次数过多）时自动取验证码、模板匹配定位缺口、带 `valideCode` 重放，全过程不开浏览器。只有连续求解失败时才需要 `jqcli --cdp auth login` 在可见窗口里手动兜底。
 - `score` 不再需要浏览器：HTTP 路径会先访问积分页建立上下文，读 `getTaskInfo` 判断签到/阅读是否已完成，领奖走 `receiveCredits`（`appKey` + `appSecret` + 滑块 `valideCode`）。
   注意签到状态以 `taskList.login.status == 1` 为准——**未签到时 `login` 键根本不存在**，不能当作"已完成"。
   阅读任务会先打开一篇文章详情页并上报 `postView`（只打开社区列表页无效），上报失败则不发领取请求。
@@ -73,7 +73,7 @@ jqcli --help          # 打印 8 组子命令
 jqcli setup --check   # 只读体检：环境、配置、账号、登录态、接口连通性
 ```
 
-页面交互（积分任务、`--browser`、`--cdp`、`--agent`）还需要 Chromium，首次执行一次即可：
+浏览器模式需要 Playwright 内置 Chromium（**不需要系统 Google Chrome**），首次执行一次即可：
 
 ```bash
 playwright install chromium
@@ -174,7 +174,7 @@ jqcli --account 15500000000 strategies list   # 按手机号
 | 依赖 | 用途 | 何时用得上 |
 |------|------|-----------|
 | httpx | 直连聚宽接口 | 几乎所有命令（默认路径） |
-| playwright | 浏览器自动化 | 仅 `--browser` / `--cdp`、以及自动降级的那三个操作 |
+| playwright | 浏览器自动化 | 浏览器模式与自动降级的操作（内置 Chromium，不依赖系统 Chrome） |
 | opencv-python | 滑块缺口识别 | 仅滑块登录 |
 | Pillow | 图片处理 | 仅滑块登录 |
 | ddddocr | 文字识别 | 仅滑块登录 |
@@ -192,7 +192,7 @@ jqcli --account 15500000000 strategies list   # 按手机号
 
 | 方法 | 说明 |
 |------|------|
-| `client.login()` | 执行登录（HTTP 优先）。`login` 不在降级白名单，失败即返回错误；需要滑块登录时用 `--browser` 模式 |
+| `client.login()` | 执行登录（HTTP 优先）。`login` 不在降级白名单，失败即返回错误；滑块已能 HTTP 自解，连续失败时才用 `--cdp` 手动过一次 |
 | `client.logout()` | 关闭浏览器，结束会话 |
 | `client.keep_alive()` | 保持会话活跃（延长浏览器生命周期） |
 | `client.check_auth_status()` | 检查当前认证状态 |
@@ -478,7 +478,7 @@ jqcli --browser strategies cancel <回测ID>
 |------|----------|-----------|
 | 实现 | `POST /algorithm/index/cancel?ajax=1` + window.tokenData 解析 | 点击 `#cancel-backtest-button` + 弹窗"确认" + 状态轮询 |
 | 耗时 | ~0.9s | ~3-5s |
-| 依赖 | jqcli cookies + token | jqcli cookies + Chrome 9222 |
+| 依赖 | jqcli cookies + token | jqcli cookies + 浏览器（内置 Chromium） |
 | 取消 running 回测 | ✅ | ✅ |
 | 取消 done/cancelled 回测 | ❌ 早退报"不在运行中" | ❌ 早退报"不在运行中" |
 | 实测验证 | 2026-07-06 0.9s 成功 | 2026-07-06 8min 取消成功 |
@@ -595,27 +595,25 @@ jqcli research upload <本地文件路径>
 jqcli strategies list
 jqcli score                  # 积分任务（HTTP，自动解滑块）
 
-# 浏览器模式：优先连本地 9222 的 Chrome，连不上就自己拉起一个
+# 浏览器模式（默认方案）：内置 Chromium、无头、结束关闭
 jqcli --browser score
 jqcli --browser --cookies-file /path/to/cookies.json score
-jqcli --browser backtest /path/to/strategy.py
+jqcli --agent strategies list        # 与 --browser 等价
 
-# Agent 模式：不连 CDP，直接用 cookies 无头启动（CI / 无图形界面）
-jqcli --agent score
+# 开发模式：可见窗口，可接管本地 9222 上的 Chrome，结束后保留（需系统 Chrome）
+jqcli --cdp strategies list
 
 # HTTP 模式（直接 httpx 调 API,最快最稳,无浏览器,失败不降级）
 jqcli --http query
 jqcli --http strategies list
 
-# --cdp 与 --browser 等价，两种写法都行
-jqcli --cdp strategies list
 ```
 
-可用的模式 flag：`--cdp` / `--browser` / `--agent` / `--http`（默认 hybrid）。
+可用的模式 flag：`--browser` / `--agent`（两者等价，默认方案）/ `--cdp`（开发模式）/ `--http`（默认 hybrid）。
 
-必须开浏览器的情况只剩两类：显式加 `--browser` / `--cdp` 的命令，以及三个会自动降级的
-操作（`auth update`、回测交易记录、回测持仓）。`score` 与 `auth login` 的滑块都已 HTTP 化，
-不再需要浏览器。完整对照表见 README 的「哪些功能必须用浏览器」。
+必须开浏览器的情况只剩两类：显式加 `--browser` 的命令，以及三个会自动降级的
+操作（`auth update`、回测交易记录、回测持仓）——这些走的是内置 Chromium，不需要系统 Chrome。
+`score` 与 `auth login` 的滑块都已 HTTP 化，连浏览器内核都不碰。完整对照表见 README 的「哪些功能必须用浏览器」。
 
 ### 4.6 全局参数
 
@@ -623,9 +621,9 @@ jqcli --cdp strategies list
 |------|------|
 | `--debug` | 开启调试模式，截图存到 `~/.jqcli/img/` |
 | `--account <账号>` | 临时指定账号（**不改默认账号**）。支持索引/名称/手机号。**必须在子命令前**：`jqcli --account 1 strategies list` |
-| `--cdp` | 强制浏览器模式。与 `--browser` 完全等价：窗口可见，结束后保留浏览器 |
-| `--browser` | 强制浏览器模式：优先连本地 9222 的 Chrome，连不上自己拉起一个；命令结束后不关闭，留给用户回看 |
-| `--agent` | 无头浏览器 + 独立 context：不连 CDP，用 cookies 启动，结束后自动关闭，适合自动化/CI |
+| `--browser` | 强制浏览器模式（默认方案）：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭 |
+| `--agent` | 同 `--browser`（保留兼容）；也是默认走的那条路 |
+| `--cdp` | 开发模式：可见窗口，可接管本地 9222 上的 Chrome，结束后保留浏览器（需要系统 Chrome）。排查页面交互时用 |
 | `--http` | 强制 HTTP 模式（纯 httpx,不调浏览器,失败不降级） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
 | `--trace-network` | 录制浏览器请求到 `~/.jqcli/traces/*.har`（调试用） |
@@ -777,11 +775,12 @@ from jqtool import *
 
 ### Q1: 提示 "浏览器初始化失败"
 
-**原因**：多半是没装 Chromium，其次是本地 9222 上的 Chrome 不可用且自动拉起也失败。
+**原因**：默认浏览器模式用 Playwright 内置 Chromium，多半是没执行过 `playwright install chromium`。
+如果用的是 `--cdp` 开发模式，则是本地 9222 上没有可接管的 Chrome。
 
 **解决**：
-1. 先装浏览器内核：`playwright install chromium`
-2. 想复用已有 Chrome 的话，用它启动并开调试端口：`chrome --remote-debugging-port=9222`
+1. 装内置浏览器内核：`playwright install chromium`
+2. `--cdp` 模式想接管已有 Chrome 的话，用它启动并开调试端口：`chrome --remote-debugging-port=9222`
 3. 加 `--debug` 跑一次，看 `~/.jqcli/img/` 下的截图定位卡在哪一步
 
 ### Q2: 提示 "策略名称与文件名不匹配"
@@ -801,7 +800,7 @@ from jqtool import *
 
 ### Q4: cookies 模式提示 "cookies 已过期"
 
-**解决**：程序会自动尝试重新登录。如果失败，用 `jqcli auth update` 刷新；遇滑块验证码则用 `jqcli --browser auth login` 手动过一次。
+**解决**：程序会自动尝试重新登录。如果失败，用 `jqcli auth update` 刷新；滑块连续解不开时用 `jqcli --cdp auth login` 在可见窗口里手动过一次。
 
 ### Q5: 调试模式在哪看截图
 

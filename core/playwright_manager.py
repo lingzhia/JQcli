@@ -78,11 +78,14 @@ class PlaywrightManager:
 
     # ---------------------------------------------------------------- 启动
     def _launch_persistent_context(self, **kwargs):
-        """启动 chromium 持久化 context，缺 playwright 自带浏览器时回退系统 Chrome。
+        """启动并返回一个持久化 context，默认使用 Playwright 内置 Chromium。
 
-        本机常见情况：只装了系统 Chrome、没跑 `playwright install chromium`，
-        此时 launch 会抛 "Executable doesn't exist at .../chrome-headless-shell"。
-        回退到 channel="chrome" 复用已安装的 Google Chrome，行为与真实浏览器一致。
+        程序与系统 Chrome 解耦：内置浏览器缺失时直接报错并给出安装指引，
+        不再偷偷回退到 `channel="chrome"`——那样会把「机器上装没装 Chrome」
+        变成隐藏的运行差异，CI 与本地跑出两套行为。
+
+        需要复现真实 Chrome 时（例如排查浏览器指纹相关的问题），设环境变量
+        `JQCLI_PLAYWRIGHT_CHANNEL=chrome` 显式指定，属于开发者主动选择。
         """
         channel = os.environ.get("JQCLI_PLAYWRIGHT_CHANNEL", "").strip()
         if channel:
@@ -93,11 +96,10 @@ class PlaywrightManager:
             message = str(exc)
             if channel or "Executable doesn't exist" not in message:
                 raise
-            self._log.warning(
-                "[Playwright] 未找到 playwright 自带 Chromium，回退到系统 Chrome；"
-                "如需内置浏览器请执行 playwright install chromium"
-            )
-            return self.playwright.chromium.launch_persistent_context(channel="chrome", **kwargs)
+            raise RuntimeError(
+                "未找到 Playwright 内置 Chromium，请先执行 `playwright install chromium`；"
+                "若要改用系统 Chrome，可设 JQCLI_PLAYWRIGHT_CHANNEL=chrome"
+            ) from exc
 
     def init_webdriver(self, debugger_address=None, headless=True):
         """初始化浏览器

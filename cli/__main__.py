@@ -82,10 +82,16 @@ _LAST_CLIENTS: list = []
 
 
 def _create_client(args):
-    """根据 --cdp / --agent / --http / --browser 参数创建对应的客户端"""
-    agent = getattr(args, "agent", False)
+    """根据 --cdp / --agent / --http / --browser 参数创建对应的客户端
+
+    浏览器路径**默认走 agent**（Playwright 内置 Chromium，无头、独立 context、
+    用完即关），程序因此不再依赖系统安装的 Google Chrome。`--cdp` 是开发模式：
+    需要看得见窗口、需要接管用户手动开的浏览器时才显式指定。
+    """
+    use_cdp = getattr(args, "cdp", False)
+    agent = not use_cdp  # 只有显式 --cdp 才退回 CDP 模式
     use_http = getattr(args, "http", False)
-    use_browser = getattr(args, "browser", False) or getattr(args, "cdp", False) or agent
+    use_browser = use_cdp or getattr(args, "browser", False) or getattr(args, "agent", False)
 
     # 确定模式
     if use_http:
@@ -167,12 +173,15 @@ def main():
     mode_group.add_argument("--http", action="store_true", help="强制 HTTP 模式（失败直接返回）")
     mode_group.add_argument(
         "--cdp", action="store_true",
-        help="强制浏览器模式（默认）：窗口可见，结束后保留（给人看/排查）",
+        help="开发模式：接管/启动可见 Chrome，结束后保留（需系统 Chrome）",
     )
-    mode_group.add_argument("--browser", action="store_true", help="同 --cdp（保留兼容）")
+    mode_group.add_argument(
+        "--browser", action="store_true",
+        help="强制浏览器模式（默认用内置 Chromium，无头）",
+    )
     mode_group.add_argument(
         "--agent", action="store_true",
-        help="强制浏览器 + 独立无头浏览器（用 cookies 启动，结束即关；自动化/CI 用）",
+        help="同 --browser（保留兼容）",
     )
     mode_group.add_argument("--trace-network", action="store_true", help="录制浏览器网络请求到 traces/*.har")
 

@@ -111,3 +111,51 @@ def test_cdp_launch_args_stay_visible():
     assert "--new-window" in source
     # 兜底路径（Playwright 内置 Chromium）固定可见
     assert "headless=False," in source
+
+
+def test_no_silent_fallback_to_system_chrome():
+    """程序与系统 Chrome 解耦：内置浏览器缺失时必须报错，不能偷偷换成 Chrome。"""
+    source = open(
+        os.path.join(_REPO_ROOT, "core", "playwright_manager.py"), encoding="utf-8"
+    ).read()
+    assert 'launch_persistent_context(channel="chrome"' not in source
+    assert "playwright install chromium" in source
+
+
+def _args(**overrides):
+    base = dict(
+        debug=False, account=None, cookies_file=None, trace_network=False,
+        http=False, cdp=False, browser=False, agent=False,
+    )
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_default_browser_path_uses_agent(monkeypatch, tmp_path):
+    """默认（不带任何模式 flag）的浏览器路径走内置 Chromium，不碰系统 Chrome。"""
+    monkeypatch.setenv("JQCLI_HOME", str(tmp_path))
+    from cli.__main__ import _create_client
+
+    client = _create_client(_args())
+    assert client.agent is True
+    assert client._mode == "hybrid"
+
+
+def test_cdp_flag_opts_into_dev_mode(monkeypatch, tmp_path):
+    """--cdp 是显式开发入口：退回 CDP，可见窗口 + 可接管。"""
+    monkeypatch.setenv("JQCLI_HOME", str(tmp_path))
+    from cli.__main__ import _create_client
+
+    client = _create_client(_args(cdp=True))
+    assert client.agent is False
+    assert client._mode == "browser"
+
+
+def test_browser_flag_also_uses_agent(monkeypatch, tmp_path):
+    """--browser 就是「常规浏览器模式」，同样走内置 Chromium。"""
+    monkeypatch.setenv("JQCLI_HOME", str(tmp_path))
+    from cli.__main__ import _create_client
+
+    client = _create_client(_args(browser=True))
+    assert client.agent is True
+    assert client._mode == "browser"

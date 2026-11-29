@@ -36,11 +36,14 @@ bash scripts/jq_install
 
 ### 浏览器模式准备（可选）
 
-只有显式 `--browser` / `--cdp` 的页面交互才需要（具体判断见 [哪些功能必须用浏览器](#哪些功能必须用浏览器)）：
+需要浏览器能力的路径统一用 Playwright 内置 Chromium（**不依赖系统 Google Chrome**）。
+只有显式 `--browser` 或 HTTP 自动降级时才用到（具体判断见 [哪些功能必须用浏览器](#哪些功能必须用浏览器)）：
 
 ```bash
 playwright install chromium
 ```
+
+`--cdp` 是开发模式，走的是系统 Chrome（可接管、可见），只给排查页面交互时用。
 
 ### 验证安装
 
@@ -145,12 +148,13 @@ jqcli strategies list --json          # --json / --debug：写在子命令之后
 
 ## 哪些功能必须用浏览器
 
-默认模式（HTTP 优先）下，**没有任何命令必须开浏览器**。会用到浏览器的只有两类：
+默认模式（HTTP 优先）下，**没有任何命令必须开浏览器**。会用到浏览器的只有两类，
+都走 Playwright 内置 Chromium，不需要系统 Chrome：
 
 | 触发方式 | 涉及功能 | 说明 |
 |---|---|---|
 | **HTTP 失败才自动降级** | `jqcli auth update`、`jqcli strategies history trades`、`jqcli strategies history positions`、`jqcli score` | 默认全走 HTTP；接口被风控/限频时才自动改用浏览器重试，不需要手动干预 |
-| **显式加 flag 才用** | 其余全部命令（积分、策略增删改、一键回测、研究环境、社区） | 加 `--browser` / `--cdp` 才会启浏览器；不加就走 HTTP |
+| **显式加 flag 才用** | 其余全部命令（积分、策略增删改、一键回测、研究环境、社区） | 加 `--browser` 才会启浏览器；不加就走 HTTP。`--cdp` 是开发模式，可见窗口 + 可接管 |
 
 登录与积分的滑块验证码已在 HTTP 路径内自动求解（`core/slider.py`），无需浏览器。
 
@@ -160,12 +164,13 @@ jqcli strategies list --json          # --json / --debug：写在子命令之后
 playwright install chromium
 ```
 
-不用 `score` 的话，可以不装 Chromium——其余命令的 HTTP 路径不依赖它。
+不用 `score` 的话，可以不装 Chromium——其余命令的 HTTP 路径不依赖它。内置 Chromium 缺失时
+程序会直接报错并提示安装，不会偷偷改用系统 Chrome。
 
 **登录时的一个例外**：`auth login` 默认走 HTTP，遇到滑块验证码会直接失败，不会像 `auth update` 那样自动打开浏览器。需要滑块登录时显式指定：
 
 ```bash
-jqcli --browser auth login     # 用浏览器完成一次滑块登录
+jqcli --cdp auth login         # 开发模式：可见窗口里手动完成一次滑块登录
 ```
 
 登录成功后 cookie 落盘到 `~/.jqcli/`，后续 HTTP 命令直接复用，不需要每次开浏览器。

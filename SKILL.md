@@ -67,7 +67,7 @@ python3 -m pip install -e .     # 装完 jqcli 就在 PATH 里
 jqcli --help                    # 能打印 8 组子命令即成功
 ```
 
-`--browser`/`--cdp`/`--agent` 这类页面交互才需要 `playwright install chromium`；`jqcli score` 与滑块登录已走纯 HTTP（依赖 numpy + opencv-python + Pillow，随包安装），不需要浏览器内核。
+页面交互（浏览器模式）需要 `playwright install chromium` 装内置 Chromium，**不依赖系统 Google Chrome**；`jqcli score` 与滑块登录已走纯 HTTP（依赖 numpy + opencv-python + Pillow，随包安装），连浏览器内核都不需要。只有 `--cdp` 开发模式才去找系统 Chrome。
 不方便装包时可以用 `bash scripts/jq_<命令>` 从源码直接跑。
 
 手工分步的话，依次做这三步：
@@ -150,7 +150,7 @@ for code, pos in positions.items():
 | 浏览器规格录制 / HTTP 对照 | `jqcli probe <子命令>` |
 | 社区浏览/克隆 | `jqcli community {latest\|detail\|clone-strategy}` |
 | 账号管理 | `jqcli auth <子命令>` |
-| 模式选择（顶层） | `--http` 强制 HTTP；`--cdp` / `--browser`（默认）浏览器**可见**、结束后**保留**；`--agent` 无头、结束关闭（CI）；`--trace-network` 录 HAR |
+| 模式选择（顶层） | `--http` 强制 HTTP；`--browser`/`--agent`（默认）内置 Chromium、无头、结束关闭；`--cdp` 开发模式：可见、可接管、结束保留（需系统 Chrome）；`--trace-network` 录 HAR |
 
 ### 积分任务
 
@@ -210,7 +210,7 @@ jqcli tools upload --dry-run      # 只打印计划，不联网
 
 ```bash
 jqcli auth login            # 默认走 HTTP，刷新 cookie 与登录态
-jqcli --browser auth login  # 遇到滑块验证码时用这个
+jqcli --cdp auth login      # 滑块连续解不开时，用可见窗口手动过一次
 ```
 
 `login` 不在自动降级白名单里：HTTP 登录遇验证码会直接失败（`--json` 里
@@ -295,8 +295,8 @@ jqcli research download <文件名> [目录]  # 下载文件
 | `--account <账号>` | 临时指定账号执行本次命令（**不改默认账号配置**）。支持索引/名称/手机号（`1`/`account2`/`15500000000`），**必须在子命令前**：`jqcli --account 1 strategies list`（多命令支持，不止 `auth`） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
 | `--http` | 顶层 flag：纯 HTTP 模式（失败直接返回，不 fallback 到浏览器） |
-| `--browser` / `--cdp` | 顶层 flag：强制浏览器模式，两者等价。窗口**可见**，命令结束后**不关闭浏览器**（留着给人看它点了什么、哪里出错）。先尝试连本地 9222 的 Chrome，连不上就自己拉起一个 |
-| `--agent` | 顶层 flag：无头浏览器 + 独立 context，结束后**自动关闭**，适合自动化/CI |
+| `--browser` / `--agent` | 顶层 flag：强制浏览器模式，两者等价，也是**默认方案**——Playwright 内置 Chromium、无头、独立 context，命令结束**自动关闭**。不依赖系统 Chrome |
+| `--cdp` | 顶层 flag：**开发模式**，不是常规入口。窗口可见、可接管本地 9222 上的 Chrome（含你手动登录的会话），命令结束后**不关闭浏览器**，留给开发期回看。需要系统 Chrome |
 | `--debug` | 调试模式，截图存到 `~/.jqcli/img/` |
 | `--trace-network` | 顶层 flag：浏览器模式下录制网络请求到 `~/.jqcli/traces/*.har`，用于排查 HTTP 实现 |
 | `--use-credit` | backtest 子命令专属：**扣积分续跑**——免费时长用尽时消耗积分继续（默认不传=不扣；扣积分属于危险操作，用户明确指示才用） |
