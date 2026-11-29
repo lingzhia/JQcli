@@ -98,6 +98,41 @@ class Login:
         except Exception as e:
             self._log.warning(f"随机点击失败: {e}")
 
+    PROBE_URL = "https://www.joinquant.com/user/account/getUserInfo"
+
+    def _probe_logged_in(self):
+        """用积分接口探测登录态。
+
+        聚宽登录成功后落地页不固定（不一定是 view/user/floor?type=mainFloor），
+        按 URL 判断会把成功误判成失败。这里改用「带浏览器 cookie 打一次
+        getUserInfo，能拿到积分数据就算登录成功」——这也是用户的验收口径。
+        """
+        try:
+            context = getattr(self.page, "context", None)
+            request = getattr(context, "request", None) if context is not None else None
+            headers = {
+                "x-requested-with": "XMLHttpRequest",
+                "accept": "application/json, text/plain, */*",
+            }
+            if request is not None:
+                response = request.get(self.PROBE_URL, headers=headers, timeout=10000)
+                if not getattr(response, "ok", False):
+                    return False
+                data = response.json()
+            else:
+                # 没有 context.request（真实浏览器里不会发生）时退回页面内 fetch
+                data = self.page.evaluate(
+                    "() => fetch('/user/account/getUserInfo', {credentials: 'include', "
+                    "headers: {'x-requested-with': 'XMLHttpRequest'}})"
+                    ".then(r => r.ok ? r.json() : null)"
+                )
+        except Exception as e:
+            self._log.debug(f"登录态探测失败: {e}")
+            return False
+        if not isinstance(data, dict):
+            return False
+        return str(data.get("code")) == "00000" and bool(data.get("data"))
+
     def login_web(self):
         """登录到聚宽平台"""
         self.page.goto("https://www.joinquant.com/user/login/index?type=login")
@@ -107,27 +142,10 @@ class Login:
         if self.debug:
             self.page.screenshot(path=os.path.join(img_dir(), "login_page.png"))
 
-        # 如果当前 URL 已经是主界面，说明已登录
-        if "mainFloor" in self.page.url:
-            self._log.info("已在主界面，登录成功")
+        # 已经登录就不必再填表：用积分接口探测，不依赖落地 URL
+        if self._probe_logged_in():
+            self._log.info("已登录（积分接口可访问），跳过登录流程")
             return True
-
-        # 检查页面是否显示已登录状态（可能是 session 过期）
-        body_text = self.page.locator("body").text_content()
-        if "退出" in body_text and "小雪菜菜子" in body_text:
-            self._log.info("检测到已登录但 session 可能过期，清除 cookies 重新登录")
-            context = self.page.context
-            for cookie in context.cookies():
-                if "joinquant" in cookie.get("domain", "") or cookie.get("name") in ["uid", "token", "PHPSESSID"]:
-                    try:
-                        context.clear_cookies()
-                        self._log.info("已清除 cookies")
-                        break
-                    except:
-                        pass
-            # 刷新页面
-            self.page.goto("https://www.joinquant.com/user/login/index?type=login")
-            time.sleep(2)
 
         current_url = self.page.url
         if current_url == "https://www.joinquant.com/user/login/index?type=login":
@@ -245,7 +263,11 @@ class Login:
         captcha = Captcha(self.page, self.hk_img_path, self.bg_img_path)
         MAX_WAIT = 10
         for i in range(MAX_WAIT):
-            if self.page.url == "https://www.joinquant.com/view/user/floor?type=mainFloor":
+            # 主要判据：积分接口能访问即登录成功（落地页不固定，URL 判断不可靠）
+            if self._probe_logged_in():
+                self._log.info("登录成功（积分接口可访问）")
+                return True
+            if "mainFloor" in self.page.url:
                 self._log.info("成功登录到主界面")
                 return True
             if captcha.check_verification_needed():
@@ -264,8 +286,8 @@ class Login:
                 self._log.error("登录错误提示: %s", err.text_content())
                 return False
 
-        if self.page.url == "https://www.joinquant.com/view/user/floor?type=mainFloor":
-            self._log.info("成功登录到主界面")
+        if self._probe_logged_in() or "mainFloor" in self.page.url:
+            self._log.info("登录成功（积分接口可访问）")
             return True
         else:
             self._log.error("登录失败，当前URL: %s", self.page.url)
