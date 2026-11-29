@@ -154,6 +154,9 @@ class JQClient:
         self._browser: Optional[PlaywrightManager] = None
         self._page = None
         self._logged_in = False
+        # 浏览器是本进程新起的（True）还是接管了已在运行的 Chrome（False）。
+        # 只关自己起的那个：接管来的浏览器是用户的进程，杀了等于把用户的窗口一起关掉。
+        self._launched_browser = False
         self._http: Optional[ApiClient] = None
 
         # 运输层（按需初始化，lazy）
@@ -576,7 +579,7 @@ class JQClient:
                 self._log.info("[JQClient] 浏览器初始化完成（Agent 模式）")
             else:
                 # CDP 模式（默认）
-                self._page, new_browser = self._browser.init_webdriver(headless=self.headless)
+                self._page, self._launched_browser = self._browser.init_webdriver(headless=self.headless)
                 self._log.info("[JQClient] 浏览器初始化完成（CDP 模式）")
             return ApiResult.ok(None)
         except Exception as e:
@@ -991,8 +994,16 @@ class JQClient:
                 self._browser = None
                 self._page = None
                 self._logged_in = False
+        elif self._launched_browser:
+            # CDP 连不上时是本进程起的 Chrome，进程退出后它会变成孤儿窗口，必须带走
+            self._log.info("[JQClient] CDP 模式：关闭本次启动的浏览器")
+            if self._browser:
+                self._browser.quit()
+                self._browser = None
+                self._page = None
+                self._logged_in = False
         else:
-            self._log.info("[JQClient] CDP 模式：保留浏览器状态")
+            self._log.info("[JQClient] CDP 模式：保留浏览器状态（接管的是已在运行的 Chrome）")
 
     @property
     def har_path(self) -> str | None:
@@ -2174,18 +2185,6 @@ class JQClient:
             ApiResult[dict]: {"success": [...], "failed": [...]}
         """
         return transport.delete_strategies(names)
-
-    @dispatch_op("delete_backtest")
-    def delete_backtest(self, transport, /, backtest_id: str) -> ApiResult[bool]:
-        """删除回测记录（优先 HTTP，降级浏览器；--nohttp 跳过 HTTP）
-
-        Args:
-            backtest_id: 回测 ID
-
-        Returns:
-            ApiResult[bool]: 成功返回 True
-        """
-        return transport.delete_backtest_record(backtest_id)
 
     # ===== 社区 =====
 

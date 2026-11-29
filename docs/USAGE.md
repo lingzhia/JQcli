@@ -233,8 +233,7 @@ jqcli --account 15500000000 strategies list   # 按手机号
 | `client.get_backtest_detail(backtest_id)` | 获取回测详情（含源码） |
 | `client.get_backtest_result(backtest_id)` | 获取回测结果（汇总指标 + 数据结构） |
 | `client.get_backtest_error(backtest_id)` | 获取失败回测的错误日志 |
-| `client.delete_backtest(backtest_id)` | 删除平台侧回测记录 |
-| `client.delete_backtest_record(backtest_id, compile_only?)` | 删除本地 SQLite 回测记录 |
+| `client.delete_backtest_record(backtest_id, compile_only?)` | 删除平台侧回测记录（`compile_only` 只删编译记录） |
 | `client.parse_log_trades(log_path)` | 解析本地日志，提取所有 [交易] 行（纯本地） |
 | `client.parse_log_holdings(log_path)` | 解析本地日志，提取所有 [盘后] 段（纯本地） |
 
