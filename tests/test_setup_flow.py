@@ -11,7 +11,7 @@ if _ROOT not in sys.path:
 
 from api.result import ApiResult
 from core import config as config_mod
-from core import setup_flow
+from core import doctor, setup_flow
 
 
 class FakeClient:
@@ -299,3 +299,46 @@ def test_check_only_reports_ok_when_everything_ready():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def test_stage_env_marks_optional_issue_as_unverified(monkeypatch):
+    """可选依赖缺失时，环境阶段行要降级为 ! 并把影响写进提示。"""
+    results = [
+        doctor.CheckResult("env_python", doctor.STATUS_OK, "Python 3.13", required=True),
+        doctor.CheckResult(
+            "env_chromium", doctor.STATUS_SKIPPED,
+            "Chromium 未安装：浏览器模式不可用", required=False,
+        ),
+    ]
+    monkeypatch.setattr(setup_flow.doctor, "run_checks", lambda *a, **k: results)
+    report = setup_flow.SetupReport(interactive=False)
+    assert setup_flow._stage_env(report) is True
+    assert report.steps[-1]["status"] == "unverified"
+    assert any("不可用" in w for w in report.warnings)
+
+
+def test_stage_env_stays_ok_when_all_optional_present(monkeypatch):
+    results = [doctor.CheckResult("env_python", doctor.STATUS_OK, "Python 3.13", required=True)]
+    monkeypatch.setattr(setup_flow.doctor, "run_checks", lambda *a, **k: results)
+    report = setup_flow.SetupReport(interactive=False)
+    assert setup_flow._stage_env(report) is True
+    assert report.steps[-1]["status"] == "ok"
+
+
+def test_stage_checks_reports_optional_unavailable(monkeypatch):
+    """自检阶段：必备项全过、可选项不可用时，要在汇总行点出来。"""
+    results = [
+        doctor.CheckResult("login", doctor.STATUS_OK, "登录态有效", required=True),
+        doctor.CheckResult(
+            "research_list", doctor.STATUS_UNVERIFIED,
+            "HTTP 400；research 相关命令不可用", code="NETWORK_ERROR", required=False,
+        ),
+    ]
+    monkeypatch.setattr(setup_flow.doctor, "run_checks", lambda *a, **k: results)
+    report = setup_flow.SetupReport(interactive=False)
+    setup_flow._stage_checks(
+        report, setup_flow.SetupOptions(check_only=True), object(), [], 0,
+    )
+    step = report.steps[-1]
+    assert step["status"] == "unverified"
+    assert "可选 1 项不可用" in step["detail"]

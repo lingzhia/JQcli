@@ -146,13 +146,24 @@ def chromium_installed() -> bool:
     return False
 
 
+#: 可选依赖缺失时「哪些功能不可用」的统一表述——输出里必须让用户看到后果，
+#: 只报「未安装」等于没说清楚影响面。
+IMPACT_CHROMIUM = (
+    "浏览器模式（--browser/--cdp）、回测交易记录/持仓的浏览器抓取、"
+    "auth update 的浏览器兜底均不可用"
+)
+IMPACT_RESEARCH = "research 相关命令（列文件、上传、下载）不可用"
+IMPACT_COMMUNITY = "community 相关命令不可用"
+IMPACT_HISTORY = "backtest history 相关命令不可用（尚无本地数据，跑过一次回测后自动生成）"
+
+
 def check_chromium(ctx: CheckContext) -> CheckResult:
     """Chromium 可用性（可选：只用 HTTP 模式时不需要）。"""
     if chromium_installed():
         return _ok("env_chromium", "Chromium 已安装", required=False)
     return CheckResult(
         "env_chromium", STATUS_SKIPPED,
-        "Chromium 未安装，页面类命令不可用；需要时运行 playwright install chromium",
+        f"Chromium 未安装：{IMPACT_CHROMIUM}；需要时运行 playwright install chromium",
         required=False,
     )
 
@@ -259,7 +270,8 @@ def check_research_list(ctx: CheckContext) -> CheckResult:
     if not result.success:
         return CheckResult(
             "research_list", STATUS_UNVERIFIED,
-            result.error or "研究环境暂不可用", code="NETWORK_ERROR", required=False,
+            f"{result.error or '研究环境暂不可用'}；{IMPACT_RESEARCH}",
+            code="NETWORK_ERROR", required=False,
         )
     items = result.data or []
     return _ok("research_list", "研究环境文件列表可用",
@@ -273,7 +285,8 @@ def check_community_latest(ctx: CheckContext) -> CheckResult:
     result = ctx.client.list_community_posts()
     if not result.success:
         return CheckResult("community_latest", STATUS_UNVERIFIED,
-                           result.error or "获取社区帖子失败", code="NETWORK_ERROR", required=False)
+                           f"{result.error or '获取社区帖子失败'}；{IMPACT_COMMUNITY}",
+                           code="NETWORK_ERROR", required=False)
     items = result.data or []
     return _ok("community_latest", "社区接口可用", required=False, value=f"{len(items)} 篇")
 
@@ -285,7 +298,11 @@ def check_history_db(ctx: CheckContext) -> CheckResult:
     path = get_db_path()
     if os.path.exists(path):
         return _ok("history_db", path, required=False, value=path)
-    return CheckResult("history_db", STATUS_SKIPPED, f"回测历史库尚未生成: {path}", required=False)
+    return CheckResult(
+        "history_db", STATUS_SKIPPED,
+        f"回测历史库尚未生成: {path}；{IMPACT_HISTORY}",
+        required=False,
+    )
 
 
 # ===== 组装 =====

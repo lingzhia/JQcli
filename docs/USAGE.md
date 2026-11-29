@@ -322,7 +322,11 @@ jqcli setup --check             # 只读体检，不改任何配置
 jqcli setup --check --json      # 同上，输出结构化结果给脚本/Agent
 ```
 
-`--check` 只读，`ready: false` 时用退出码 1 表示未就绪。`--json` 结构：
+`--check` 只读，`ready: false` 时用退出码 1 表示未就绪。
+
+自检项分必备与可选：可选的有内置 Chromium、研究环境、社区接口、回测历史库。可选缺失不会让自检失败，但阶段行会降级成 `!`、汇总里写明「可选 N 项不可用」，每项 detail 都会点出具体影响（例如缺 Chromium 时提示「浏览器模式（--browser/--cdp）、回测交易记录/持仓的浏览器抓取、auth update 的浏览器兜底均不可用」）。
+
+`--json` 结构：
 
 ```json
 {

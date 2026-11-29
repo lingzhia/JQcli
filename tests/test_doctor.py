@@ -96,6 +96,9 @@ def test_check_chromium_is_optional_when_missing(monkeypatch):
     assert result.status == doctor.STATUS_SKIPPED
     assert result.required is False
     assert "playwright install chromium" in result.detail
+    # 可选项缺失必须说清楚「什么功能不可用」，不能只报未安装
+    assert "不可用" in result.detail
+    assert "--browser" in result.detail
 
 
 # ===== 配置与账号 =====
@@ -188,6 +191,7 @@ def test_check_research_list_failure_does_not_break_ready():
     result = doctor.check_research_list(doctor.CheckContext(client=client))
     assert result.status == doctor.STATUS_UNVERIFIED
     assert result.required is False
+    assert "research 相关命令" in result.detail and "不可用" in result.detail
     assert doctor.required_failures([result]) == []
     assert doctor.warnings_of([result])
 
@@ -227,3 +231,19 @@ def test_run_with_timeout_passes_result_through_when_fast():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def test_check_history_db_optional_detail_explains_impact(tmp_path, monkeypatch):
+    """历史库未生成时，输出要说明哪些命令暂时没有数据。"""
+    monkeypatch.setattr("modules.history.db.get_db_path", lambda: str(tmp_path / "none.db"))
+    result = doctor.check_history_db(doctor.CheckContext())
+    assert result.status == doctor.STATUS_SKIPPED
+    assert result.required is False
+    assert "backtest history" in result.detail and "不可用" in result.detail
+
+
+def test_check_community_latest_failure_explains_impact():
+    client = FakeClient(community=FakeResult(success=False, error="HTTP 500"))
+    result = doctor.check_community_latest(doctor.CheckContext(client=client))
+    assert result.status == doctor.STATUS_UNVERIFIED
+    assert "community 相关命令" in result.detail and "不可用" in result.detail

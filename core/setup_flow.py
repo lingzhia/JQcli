@@ -162,11 +162,12 @@ def _stage_env(report: SetupReport) -> bool:
         }),
     )
     failed = [r for r in results if r.status == doctor.STATUS_FAILED]
+    optional_issues = [r for r in results if not r.required and r.status != doctor.STATUS_OK]
     details = "；".join(f"{r.id}: {r.detail}" for r in results)
 
     for result in results:
-        if result.id == "env_chromium" and result.status != doctor.STATUS_OK:
-            report.warnings.append(result.detail)
+        if not result.required and result.status != doctor.STATUS_OK:
+            report.warnings.append(f"{result.id}: {result.detail}")
 
     if failed:
         report.steps.append(_step("env", "failed", failed[0].detail))
@@ -174,7 +175,8 @@ def _stage_env(report: SetupReport) -> bool:
         report.ready = False
         return False
 
-    report.steps.append(_step("env", "ok", details))
+    # 可选依赖缺失不影响就绪，但必须让用户在阶段行上就看到「有功能不可用」
+    report.steps.append(_step("env", "unverified" if optional_issues else "ok", details))
     return True
 
 
@@ -491,7 +493,13 @@ def _stage_checks(report: SetupReport, opts: SetupOptions, client, accounts, act
         return
 
     required = [r for r in results if r.required]
-    report.steps.append(_step("check", "ok", f"必备项 {len(required)}/{len(required)} 通过"))
+    optional_issues = [r for r in results if not r.required and r.status != doctor.STATUS_OK]
+    detail = f"必备项 {len(required)}/{len(required)} 通过"
+    if optional_issues:
+        detail += f"；可选 {len(optional_issues)} 项不可用"
+        report.steps.append(_step("check", "unverified", detail))
+        return
+    report.steps.append(_step("check", "ok", detail))
 
 
 # ===== 入口 =====
@@ -542,14 +550,22 @@ def run_setup(
         report.checks = [_check_dict(r) for r in results]
         report.warnings.extend(doctor.warnings_of(results))
         failures = doctor.required_failures(results)
+        optional_issues = [r for r in results if not r.required and r.status != doctor.STATUS_OK]
         if failures:
             report.steps.append(_step("check", "failed", failures[0].detail))
             report.code = failures[0].code or CODE_NETWORK_ERROR
+        elif optional_issues:
+            report.steps.append(_step(
+                "check", "unverified",
+                f"全部必备项通过；可选 {len(optional_issues)} 项不可用",
+            ))
         else:
             report.steps.append(_step("check", "ok", "全部必备项通过"))
     else:
         _stage_checks(report, opts, client, accounts, active_index)
 
+    # 同一项可能被环境阶段与只读体检各记一次，按顺序去重
+    report.warnings = list(dict.fromkeys(report.warnings))
     report.account = _account_dict(accounts, active_index)
     report.ready = report.code == CODE_OK
     report.next = _next_action(report.code)
