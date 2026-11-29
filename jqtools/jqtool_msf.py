@@ -101,7 +101,7 @@ LingQuant CapitalAllocator 多策略容器：
 import inspect
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -1618,7 +1618,7 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
     filled = _order_filled(order)
     if filled > 0:
         _register_owner(security, sid)
-        _log("info", f"[容器] 买入 {security} sid={sid} grant={grant:.2f} filled={filled}")
+        _log("info", f"[容器] 买入 {security} sid={sid} grant={grant:.2f} filled={filled} proceeds={proceeds:.2f}")
     else:
         _log("info", f"[买入未成交] {security} sid={sid} grant={grant:.2f}")
     if phantom:
