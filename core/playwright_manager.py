@@ -74,6 +74,7 @@ class PlaywrightManager:
         self.page = None
         self._headless = False
         self._is_cookie_mode = False  # 标记是否为 Cookie 模式
+        self.chrome_process = None  # subprocess 拉起的 Chrome（仅本进程自己启动时存在）
 
     # ---------------------------------------------------------------- 启动
     def _launch_persistent_context(self, **kwargs):
@@ -198,12 +199,18 @@ class PlaywrightManager:
             # 用 subprocess 启动独立的 Chrome 进程
             chrome_args = [
                 chrome_exe,
-                f"--remote-debugging-port=9222",
+                "--remote-debugging-port=9222",
                 f"--user-data-dir={user_data_dir}",
                 f"--user-agent={user_agent}",
-                "--new-window",
             ]
-            if not headless:
+            if headless:
+                # 之前 headless 只在 Playwright 自己 launch 时生效；这条 subprocess 分支
+                # 无论 headless 与否都会开一个可见窗口，是「执行命令弹出浏览器」的直接原因。
+                # --headless=new 下不要再传 --new-window：无头模式没有窗口可开，带上它
+                # 会让初始 page 停在不渲染的窗口里，登录页脚本等不到 DOM。
+                chrome_args.append("--headless=new")
+            else:
+                chrome_args.append("--new-window")
                 chrome_args.append("--start-maximized")
 
             self._log.info(f"[Playwright] 启动独立 Chrome 进程")
@@ -406,8 +413,22 @@ class PlaywrightManager:
             except Exception as e:
                 self._log.warning(f"[Playwright] 停止时出错: {e}")
 
-        if hasattr(self, 'chrome_process') and self.chrome_process:
-            self._log.info("[Playwright] Chrome 进程保持运行（subprocess 启动）")
+        # subprocess 拉起的 Chrome 不属于 Playwright 的托管对象，stop() 不会带走它。
+        # 以前这里只是打一行「保持运行」，结果每跑一次浏览器模式就在后台留一个
+        # 监听 9222 的 Chrome（用户看到的是「浏览器被调出来关不掉」）。
+        proc = getattr(self, "chrome_process", None)
+        if proc is not None:
+            try:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                self._log.info("[Playwright] 已关闭本进程启动的 Chrome")
+            except Exception as e:
+                self._log.warning(f"[Playwright] 关闭 Chrome 进程失败: {e}")
+            self.chrome_process = None
 
         time.sleep(0.5)
 
