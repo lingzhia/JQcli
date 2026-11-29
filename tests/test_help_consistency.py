@@ -154,6 +154,19 @@ def test_top_level_has_mode_group():
     )
 
 
+def test_top_level_has_all_mode_flags():
+    """顶层 jqcli -h 必须真的暴露 --http / --cdp / --browser / --agent 四个模式 flag。
+
+    回归背景：SKILL.md 与 docs/USAGE.md 一直把 `--agent` 写成顶层 flag，
+    但 argparse 曾漏定义它，`jqcli --agent query` 直接报 unrecognized arguments，
+    JQClient(agent=True) 那条独立浏览器路径等于从 CLI 无法触达。
+    """
+    r = _run_help([])
+    assert r.returncode == 0
+    for flag in ("--http", "--cdp", "--browser", "--agent"):
+        assert flag in r.stdout, f"顶层 jqcli -h 缺模式 flag {flag}"
+
+
 def test_top_level_has_account_group():
     """顶层 jqcli -h 的 --account 必须落在「账号」group 里。
 

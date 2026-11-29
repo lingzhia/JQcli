@@ -43,6 +43,25 @@ def filter_persistable_cookies(cookies: list[dict]) -> list[dict]:
     return [c for c in cookies if not is_ephemeral_cookie(c)]
 
 
+def normalize_cookie_for_playwright(cookie: dict) -> dict:
+    """把 https 侧写出的 cookie 记录规整成 Playwright `add_cookies` 能接受的形状。
+
+    httpx 的 cookie jar 用 `expires=None` 表示会话 cookie，Playwright 只接受数字
+    （-1 = 会话 cookie）。直接透传会报
+    `BrowserContext.add_cookies: cookies[N].expires: expected float, got object`，
+    整批 cookie 加载失败 → 浏览器模式退化成未登录。
+    """
+    item = dict(cookie)
+    expires = item.get("expires")
+    # bool 是 int 的子类，先排除掉再判断数字，避免 True/False 被当成时间戳
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+        item["expires"] = -1
+    for flag in ("httpOnly", "secure"):
+        if flag in item and not isinstance(item[flag], bool):
+            item[flag] = bool(item[flag])
+    return item
+
+
 class PlaywrightManager:
     """Playwright 浏览器管理类 - 替代 Selenium WebDriver"""
 
@@ -467,7 +486,7 @@ class PlaywrightManager:
             dropped = len(cookies) - len(valid_cookies)
             if dropped:
                 self._log.info(f"[Playwright] 已跳过 {dropped} 个一次性 cookie（OAuth state）")
-            self.context.add_cookies(valid_cookies)
+            self.context.add_cookies([normalize_cookie_for_playwright(c) for c in valid_cookies])
             self._log.info(f"[Playwright] 已加载 {len(valid_cookies)} 个 cookies")
             return True
         except Exception as e:

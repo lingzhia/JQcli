@@ -167,6 +167,10 @@ def main():
     mode_group.add_argument("--http", action="store_true", help="强制 HTTP 模式（失败直接返回）")
     mode_group.add_argument("--cdp", action="store_true", help="强制浏览器模式（默认，复用本地 Chrome）")
     mode_group.add_argument("--browser", action="store_true", help="同 --cdp（保留兼容）")
+    mode_group.add_argument(
+        "--agent", action="store_true",
+        help="强制浏览器 + 独立浏览器（用 cookies 启动，结束即关；CI 用）",
+    )
     mode_group.add_argument("--trace-network", action="store_true", help="录制浏览器网络请求到 traces/*.har")
 
     output_group = parser.add_argument_group("输出")

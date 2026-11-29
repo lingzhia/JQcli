@@ -15,10 +15,15 @@ def run_score(args, client):
     return client.run_score_task()
 
 
-@output_handler(lambda args, r: (
-    print(f"\n当前可用积分: {r.data}"),
-    print(f"当前总积分: {r.metadata.get('total', r.data)}"),
-))
+def _print_query(args, r):
+    """查询结果输出。浏览器路径只抓得到可用积分，没有 total 时不要瞎编一个。"""
+    print(f"\n当前可用积分: {r.data}")
+    total = r.metadata.get("total")
+    if total is not None:
+        print(f"当前总积分: {total}")
+
+
+@output_handler(_print_query)
 def run_query(args, client):
     """查询积分"""
     return client.query_score()

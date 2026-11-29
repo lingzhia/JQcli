@@ -771,12 +771,16 @@ class JQClient:
             # 统一补成 www.joinquant.com，确保能注入 CDP context
             if not domain:
                 domain = "www.joinquant.com"
+            # httpx jar 用 expires=None 表示会话 cookie，Playwright 只认数字（-1 = 会话）
+            expires = c.get("expires")
+            if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+                expires = -1
             valid_cookies.append({
                 "name": name,
                 "value": value,
                 "domain": domain,
                 "path": c.get("path", "/"),
-                "expires": c.get("expires", -1),
+                "expires": expires,
                 "httpOnly": c.get("httpOnly", False),
                 "secure": c.get("secure", False),
                 "sameSite": c.get("sameSite", "Lax"),
