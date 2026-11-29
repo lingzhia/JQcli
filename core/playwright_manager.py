@@ -203,15 +203,11 @@ class PlaywrightManager:
                 f"--user-data-dir={user_data_dir}",
                 f"--user-agent={user_agent}",
             ]
-            if headless:
-                # 之前 headless 只在 Playwright 自己 launch 时生效；这条 subprocess 分支
-                # 无论 headless 与否都会开一个可见窗口，是「执行命令弹出浏览器」的直接原因。
-                # --headless=new 下不要再传 --new-window：无头模式没有窗口可开，带上它
-                # 会让初始 page 停在不渲染的窗口里，登录页脚本等不到 DOM。
-                chrome_args.append("--headless=new")
-            else:
-                chrome_args.append("--new-window")
-                chrome_args.append("--start-maximized")
+            # CDP 模式的浏览器是给人看的：开发阶段要盯着程序点了什么、错在哪一步，
+            # 所以这里始终开可见窗口，不做无头。需要无头的是 --agent 的 cookies 模式
+            # （CI 场景，走 init_browser_cookie_mode 的 playwright launch）。
+            chrome_args.append("--new-window")
+            chrome_args.append("--start-maximized")
 
             self._log.info(f"[Playwright] 启动独立 Chrome 进程")
             self.chrome_process = subprocess.Popen(
@@ -262,7 +258,8 @@ class PlaywrightManager:
             self._log.info(f"[Playwright] 未找到系统 Chrome，使用 Playwright 内置 Chrome")
             user_agent = random.choice(USER_AGENTS)
             self.context = self._launch_persistent_context(
-                headless=headless,
+                # CDP 模式一律可见，理由同上（给用户看程序在做什么）。
+                headless=False,
                 user_data_dir=user_data_dir,
                 user_agent=user_agent,
                 args=["--new-window", "--remote-debugging-port=9222"]
@@ -393,7 +390,7 @@ class PlaywrightManager:
 
         CDP 连接时不断开连接（browser.close() 会关闭 Chrome），
         只停止 Playwright 即可断开调试会话，Chrome 保持运行。
-        subprocess 启动的 Chrome 同理。
+        subprocess 启动的 Chrome 同理：CDP 模式是给人看的，跑完窗口留着。
 
         Cookies 模式（launch_persistent_context 创建的 context）：需要关闭浏览器。
         """
@@ -414,21 +411,10 @@ class PlaywrightManager:
                 self._log.warning(f"[Playwright] 停止时出错: {e}")
 
         # subprocess 拉起的 Chrome 不属于 Playwright 的托管对象，stop() 不会带走它。
-        # 以前这里只是打一行「保持运行」，结果每跑一次浏览器模式就在后台留一个
-        # 监听 9222 的 Chrome（用户看到的是「浏览器被调出来关不掉」）。
-        proc = getattr(self, "chrome_process", None)
-        if proc is not None:
-            try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                self._log.info("[Playwright] 已关闭本进程启动的 Chrome")
-            except Exception as e:
-                self._log.warning(f"[Playwright] 关闭 Chrome 进程失败: {e}")
-            self.chrome_process = None
+        # CDP 模式的浏览器是给人看的（跑完要能回看它点了什么），所以这里故意
+        # 不 terminate，进程保持运行，下次同一条命令会直接接管它、复用登录态。
+        if getattr(self, "chrome_process", None) is not None:
+            self._log.info("[Playwright] Chrome 进程保持运行（CDP 模式，供下次接管）")
 
         time.sleep(0.5)
 

@@ -150,7 +150,7 @@ for code, pos in positions.items():
 | 浏览器规格录制 / HTTP 对照 | `jqcli probe <子命令>` |
 | 社区浏览/克隆 | `jqcli community {latest\|detail\|clone-strategy}` |
 | 账号管理 | `jqcli auth <子命令>` |
-| 模式选择（顶层） | `--http` / `--cdp`（默认）/ `--browser`（同 `--cdp`）/ `--trace-network` |
+| 模式选择（顶层） | `--http` 强制 HTTP；`--cdp` / `--browser`（默认）浏览器**可见**、结束后**保留**；`--agent` 无头、结束关闭（CI）；`--trace-network` 录 HAR |
 
 ### 积分任务
 
@@ -295,8 +295,8 @@ jqcli research download <文件名> [目录]  # 下载文件
 | `--account <账号>` | 临时指定账号执行本次命令（**不改默认账号配置**）。支持索引/名称/手机号（`1`/`account2`/`15500000000`），**必须在子命令前**：`jqcli --account 1 strategies list`（多命令支持，不止 `auth`） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
 | `--http` | 顶层 flag：纯 HTTP 模式（失败直接返回，不 fallback 到浏览器） |
-| `--browser` / `--cdp` | 顶层 flag：强制浏览器模式，两者等价。先尝试连本地 9222 的 Chrome，连不上就自己拉起一个 |
-| `--agent` | 顶层 flag：浏览器 + Agent 模式，不连 CDP，直接用 cookies 无头启动，适合 CI |
+| `--browser` / `--cdp` | 顶层 flag：强制浏览器模式，两者等价。窗口**可见**，命令结束后**不关闭浏览器**（留着给人看它点了什么、哪里出错）。先尝试连本地 9222 的 Chrome，连不上就自己拉起一个 |
+| `--agent` | 顶层 flag：无头浏览器 + 独立 context，结束后**自动关闭**，适合自动化/CI |
 | `--debug` | 调试模式，截图存到 `~/.jqcli/img/` |
 | `--trace-network` | 顶层 flag：浏览器模式下录制网络请求到 `~/.jqcli/traces/*.har`，用于排查 HTTP 实现 |
 | `--use-credit` | backtest 子命令专属：**扣积分续跑**——免费时长用尽时消耗积分继续（默认不传=不扣；扣积分属于危险操作，用户明确指示才用） |

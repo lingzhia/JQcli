@@ -21,7 +21,7 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 |----------|------|
 | **（默认）** | hybrid：HTTP 优先，失败按 `FALLBACK_WHITELIST` 决定是否降级浏览器 |
 | `--http` | 强制 HTTP（失败直接报错，不降级） |
-| `--browser` | 强制浏览器：先尝试连本地 9222 上的 Chrome，连不上就自己拉起一个 |
+| `--browser` | 强制浏览器：窗口**可见**，结束后**保留浏览器**（给人看、排查用）。先尝试连本地 9222 上的 Chrome，连不上就自己拉起一个 |
 | `--cdp` | 与 `--browser` 完全等价（同一个 flag 的两个名字） |
 
 `BROWSER_ONLY_OPERATIONS = {}` — 当前没有浏览器独占操作（积分任务已于 2026-11-28 改为纯 HTTP）。
@@ -623,9 +623,9 @@ jqcli --cdp strategies list
 |------|------|
 | `--debug` | 开启调试模式，截图存到 `~/.jqcli/img/` |
 | `--account <账号>` | 临时指定账号（**不改默认账号**）。支持索引/名称/手机号。**必须在子命令前**：`jqcli --account 1 strategies list` |
-| `--cdp` | 强制浏览器模式。与 `--browser` 完全等价 |
-| `--browser` | 强制浏览器模式：优先连本地 9222 的 Chrome，连不上自己拉起一个 |
-| `--agent` | 强制浏览器 + Agent 模式：不连 CDP，直接用 cookies 无头启动，适合 CI |
+| `--cdp` | 强制浏览器模式。与 `--browser` 完全等价：窗口可见，结束后保留浏览器 |
+| `--browser` | 强制浏览器模式：优先连本地 9222 的 Chrome，连不上自己拉起一个；命令结束后不关闭，留给用户回看 |
+| `--agent` | 无头浏览器 + 独立 context：不连 CDP，用 cookies 启动，结束后自动关闭，适合自动化/CI |
 | `--http` | 强制 HTTP 模式（纯 httpx,不调浏览器,失败不降级） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
 | `--trace-network` | 录制浏览器请求到 `~/.jqcli/traces/*.har`（调试用） |

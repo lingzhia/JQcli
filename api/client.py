@@ -156,7 +156,6 @@ class JQClient:
         self._logged_in = False
         # 浏览器是本进程新起的（True）还是接管了已在运行的 Chrome（False）。
         # 只关自己起的那个：接管来的浏览器是用户的进程，杀了等于把用户的窗口一起关掉。
-        self._launched_browser = False
         self._http: Optional[ApiClient] = None
 
         # 运输层（按需初始化，lazy）
@@ -579,7 +578,7 @@ class JQClient:
                 self._log.info("[JQClient] 浏览器初始化完成（Agent 模式）")
             else:
                 # CDP 模式（默认）
-                self._page, self._launched_browser = self._browser.init_webdriver(headless=self.headless)
+                self._page, _ = self._browser.init_webdriver(headless=self.headless)
                 self._log.info("[JQClient] 浏览器初始化完成（CDP 模式）")
             return ApiResult.ok(None)
         except Exception as e:
@@ -980,7 +979,8 @@ class JQClient:
     def __exit__(self, *args) -> None:
         """context manager 退出
 
-        - CDP 模式：保留浏览器状态供下次复用
+        - CDP 模式：保留浏览器（无论接管已有 Chrome 还是自己拉起一个）——
+          这条路是给人看的，程序跑完窗口要留着，方便回看它到底点了什么。
         - Agent 模式：关闭浏览器（每次创建独立 context，执行后关闭）
         """
         # 任务结束前先 dump HAR(必须在浏览器/transport 还活着时调用)
@@ -994,16 +994,8 @@ class JQClient:
                 self._browser = None
                 self._page = None
                 self._logged_in = False
-        elif self._launched_browser:
-            # CDP 连不上时是本进程起的 Chrome，进程退出后它会变成孤儿窗口，必须带走
-            self._log.info("[JQClient] CDP 模式：关闭本次启动的浏览器")
-            if self._browser:
-                self._browser.quit()
-                self._browser = None
-                self._page = None
-                self._logged_in = False
         else:
-            self._log.info("[JQClient] CDP 模式：保留浏览器状态（接管的是已在运行的 Chrome）")
+            self._log.info("[JQClient] CDP 模式：保留浏览器状态")
 
     @property
     def har_path(self) -> str | None:

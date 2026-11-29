@@ -13,6 +13,18 @@
 | `http` | `--http` | 只走 HTTP，失败直接报错，不降级 |
 | `browser` | `--browser` / `--cdp` / `--agent` | 只走浏览器（启动方式不同，调度层同属 browser） |
 
+浏览器模式内部有两种生命周期，**语义不能混**：
+
+| 子模式 | flag | 窗口 | 结束后 | 用途 |
+|--------|------|------|--------|------|
+| CDP | `--cdp` / `--browser` | **可见** | **保留浏览器**（不关闭） | 给人看：开发期验证程序到底点了什么、在哪一步出错 |
+| Agent | `--agent` | 无头 | **自动关闭** | 自动化/CI：每次独立 context，用完即走 |
+
+CDP 的「保留」不看浏览器是谁拉起的：接管已开的 Chrome 当然留着，自己 `subprocess.Popen`
+起来的那个同样留着——用户要能回看它操作了哪些页面。9222 端口被占着是正常状态，
+下次命令直接接管复用登录态。Agent 走 `init_browser_cookie_mode`，`launch_persistent_context`
+创建的 context 由 Playwright 托管，退出时必须 `close()`。
+
 CLI / Python 均可强制指定；危险 flag 需用户明确指示（见 [02-principles.md](02-principles.md)）。
 
 ## 路由决策
