@@ -17,9 +17,19 @@
 
 ### 方式一：源码安装（推荐）
 
+macOS / Linux：
+
 ```bash
 cd /path/to/JQcli          # 项目根目录
 python3 -m pip install -e .
+jqcli --help
+```
+
+Windows（CMD 或 PowerShell）：
+
+```bat
+cd C:\path\to\JQcli
+python -m pip install -e .
 jqcli --help
 ```
 
@@ -27,11 +37,19 @@ jqcli --help
 
 ### 方式二：一键脚本
 
+macOS / Linux：
+
 ```bash
 bash scripts/jq_install
 ```
 
-脚本会检查安装状态、比对版本、必要时补装依赖。已在源码里跑过 `pip install -e .` 的会直接跳过。
+Windows：
+
+```bat
+scripts\jq_install.cmd
+```
+
+脚本会检查安装状态、必要时补装依赖。已在源码里跑过 `pip install -e .` 的会直接跳过。
 
 ### 浏览器模式准备（可选）
 
@@ -39,8 +57,8 @@ bash scripts/jq_install
 只有显式 `--browser` 或 HTTP 自动降级时才用到（具体判断见 [哪些功能必须用浏览器](#哪些功能必须用浏览器)）：
 
 ```bash
-playwright install chromium
-```
+playwright install chromium          # macOS / Linux
+python -m playwright install chromium  # Windows（playwright 可能不在 PATH）
 
 `--cdp` 是开发模式，走的是系统 Chrome（可接管、可见），只给排查页面交互时用。
 
@@ -58,6 +76,13 @@ jqcli setup --check   # 只读体检：环境、配置、账号、登录态、�
 ```bash
 bash scripts/jq_query
 bash scripts/jq_backtest my_strategy.py --start 2026-01-01 --end 2026-06-11
+```
+
+Windows 用同一个入口，子命令跟在后面：
+
+```bat
+scripts\jq.cmd query
+scripts\jq.cmd backtest my_strategy.py --start 2026-01-01 --end 2026-06-11
 ```
 
 适合临时试用，或者环境里不方便装包的时候。
@@ -160,8 +185,8 @@ jqcli strategies list --json          # --json / --debug：写在子命令之后
 浏览器路径需要 Chromium，装一次即可：
 
 ```bash
-playwright install chromium
-```
+playwright install chromium          # macOS / Linux
+python -m playwright install chromium  # Windows（playwright 可能不在 PATH）
 
 只要不加 `--browser`/`--cdp`、也不依赖上表的降级兜底，就始终不会碰 Chromium——不装也能跑全部 HTTP 路径。内置 Chromium 缺失时程序会直接报错并提示安装，不会偷偷改用系统 Chrome。
 

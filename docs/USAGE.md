@@ -51,21 +51,41 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 
 ### 2.1 安装
 
-要求 Python 3.10 及以上。三种装法按需选一种：
+要求 Python 3.10 及以上。三种装法按需选一种。
+
+**macOS / Linux**
 
 ```bash
 # 方式一：源码安装（推荐，editable，改代码立即生效）
 cd /path/to/JQcli          # 项目根目录
 python3 -m pip install -e .
 
-# 方式二：一键脚本（检查安装状态、比对版本、补装依赖）
+# 方式二：一键脚本（检查安装状态、补装依赖）
 bash scripts/jq_install
 
 # 方式三：不安装，直接用封装脚本从源码跑
 bash scripts/jq_query
 ```
 
-装完验证：
+**Windows**（CMD 或 PowerShell，`python` 需在 PATH 中）
+
+```bat
+REM 方式一：源码安装（推荐）
+cd C:\path\to\JQcli
+python -m pip install -e .
+
+REM 方式二：一键脚本
+scripts\jq_install.cmd
+
+REM 方式三：不安装，直接用统一入口（子命令跟在后面）
+scripts\jq.cmd query
+```
+
+> Windows 上没有 `scripts/jq_<命令>` 这一批 POSIX 脚本，统一用 `scripts\jq.cmd <子命令>`，
+> 参数原样透传，例如 `scripts\jq.cmd backtest my_strategy.py --start 2026-01-01 --end 2026-06-11`。
+> 全局参数（`--account` / `--cookies-file` / `--debug`）要写在子命令之前。
+
+装完验证（Windows 若 `jqcli` 不在 PATH，把命令里的 `jqcli` 换成 `python -m cli`）：
 
 ```bash
 jqcli --help          # 打印全部子命令
@@ -75,7 +95,8 @@ jqcli setup --check   # 只读体检：环境、配置、账号、登录态、�
 浏览器模式需要 Playwright 内置 Chromium（**不需要系统 Google Chrome**），首次执行一次即可：
 
 ```bash
-playwright install chromium
+playwright install chromium              # macOS / Linux
+python -m playwright install chromium    # Windows（playwright 可能不在 PATH）
 ```
 
 卸载：`pip uninstall jqcli`，再按需删掉 `~/.jqcli/`（配置、登录态、日志都在那里）。
