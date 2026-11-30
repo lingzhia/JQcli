@@ -4,6 +4,10 @@
 
 安装后你就有了 `jqcli` 这个命令，不需要写 Python 代码。
 
+**先看哪份文档**：第一次用、想跑通完整流程 → [docs/USAGE.md](docs/USAGE.md)；
+查某个命令的完整参数 → [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md)；
+让 AI Agent 来操作 → [SKILL.md](SKILL.md)（安装方式见[给 AI Agent 使用](#给-ai-agent-使用)）。
+
 ## 安装
 
 ### 环境要求
@@ -262,12 +266,17 @@ cp skills/*.md       ~/.claude/skills/jqcli/
 
 ## 文档
 
-- `docs/CLI-REFERENCE.md` — **全部 11 个命令、52 个子命令的逐条参数说明**
-- `docs/USAGE.md` — 人类可读的使用说明与回测流程
-- `SKILL.md` — 面向 AI Agent 的完整用法（也用于安装 skill，见上一节）
-- `docs/test-guide.md` — 每个命令的验收标准
-- `designs/` — 设计文档，`05-dispatch.md` 是传输模式决策的唯一权威
-- `AGENTS.md` — 协作约定（提交规范、测试要求、代码风格）
+| 文档 | 给谁看 | 什么时候看 |
+|------|--------|-----------|
+| [docs/USAGE.md](docs/USAGE.md) | 使用者 | 第一次上手：安装、配置、多账号、回测完整流程、常见问题 |
+| [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md) | 使用者 / Agent | 要查某个命令有哪些参数、取值是什么 |
+| [SKILL.md](SKILL.md) | AI Agent | 把 skill 装进 Agent，或让 Agent 读它来驱动 jqcli |
+| `skills/jqcli-*.md` | AI Agent | 只关心单个模块（积分、回测、策略、研究环境、社区、登录） |
+| [docs/test-guide.md](docs/test-guide.md) | 开发者 | 验证某条命令是否正常（期望输出 + 退出码） |
+| [designs/](designs/) | 开发者 | 改架构前看设计取舍，`05-dispatch.md` 是传输模式唯一权威 |
+| [AGENTS.md](AGENTS.md) | 贡献者 | 提交规范、测试要求、代码风格 |
+
+命令行里随手查：`jqcli --help` 看全部命令，`jqcli <命令> --help` 看该命令的参数。
 
 ## 许可
 
