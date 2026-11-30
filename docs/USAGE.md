@@ -55,8 +55,7 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 
 ```bash
 # 方式一：源码安装（推荐，editable，改代码立即生效）
-git clone https://github.com/lingzhia/JQcli.git
-cd JQcli
+cd /path/to/JQcli          # 项目根目录
 python3 -m pip install -e .
 
 # 方式二：一键脚本（检查安装状态、比对版本、补装依赖）

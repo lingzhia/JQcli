@@ -13,13 +13,12 @@
 | Python | 3.10 及以上（`python3 --version` 查看） |
 | pip | 随 Python 自带 |
 | 磁盘 | 依赖约 200MB（含 opencv、验证码识别） |
-| Chromium | **可选**，只有在用浏览器模式（如积分任务、CDP）时才需要 |
+| Chromium | **可选**，只有浏览器模式（`--browser` / `--cdp`）与 HTTP 失败降级时才需要 |
 
 ### 方式一：源码安装（推荐）
 
 ```bash
-git clone https://github.com/lingzhia/JQcli.git
-cd JQcli
+cd /path/to/JQcli          # 项目根目录
 python3 -m pip install -e .
 jqcli --help
 ```

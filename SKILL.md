@@ -61,8 +61,7 @@ setup 管理——按功能开关收集，只问已开启功能的配置项，�
 **安装**（要求 Python 3.10+）：
 
 ```bash
-git clone https://github.com/lingzhia/JQcli.git
-cd JQcli
+cd /path/to/JQcli               # 项目根目录
 python3 -m pip install -e .     # 装完 jqcli 就在 PATH 里
 jqcli --help                    # 能打印子命令列表即成功
 ```
