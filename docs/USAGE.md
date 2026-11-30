@@ -10,6 +10,7 @@
 6. [浏览器与传输模式（开发者参考）](#6-浏览器与传输模式开发者参考)
 7. [jqtools 上传工具](#7-jqtools-上传工具)
 8. [常见问题](#8-常见问题)
+9. [AI Agent 集成（Skill 安装）](#9-ai-agent-集成skill-安装)
 
 ---
 
@@ -276,6 +277,8 @@ jqcli --account 15500000000 strategies list   # 按手机号
 ---
 
 ## 4. CLI 命令详解
+
+本章讲用法与典型组合；**全部命令与参数的逐条清单见 [CLI-REFERENCE.md](CLI-REFERENCE.md)**（11 个顶层命令、52 个子命令，由 `--help` 输出整理）。
 
 ### 4.0 命令分类
 
@@ -864,3 +867,49 @@ from jqtool import *
 ### Q5: 调试模式在哪看截图
 
 **解决**：截图保存在 `~/.jqcli/img/`（改 `JQCLI_HOME` 可整体换位置），文件名如 `captcha_page.png`、`login_failed.png`。日志在同目录的 `log/` 下。
+
+---
+
+## 9. AI Agent 集成（Skill 安装）
+
+本仓库自带一套 Agent Skill，作用是让 AI 直接按正确姿势驱动 `jqcli`，
+不必每次现读帮助、试错参数。
+
+| 文件 | 覆盖能力 |
+|------|----------|
+| `SKILL.md` | 主 skill：命令表、全局参数、策略文件要求、Agent 行为约定 |
+| `skills/jqcli-auth-workflow.md` | 登录、登录态、多账号 |
+| `skills/jqcli-score-workflow.md` | 每日积分任务（签到 + 阅读） |
+| `skills/jqcli-strategy-workflow.md` | 策略管理与回测记录 |
+| `skills/jqcli-backtest-workflow.md` | 一键回测与日志解析 |
+| `skills/jqcli-research-workflow.md` | 研究环境文件 |
+| `skills/jqcli-community-workflow.md` | 社区浏览与策略克隆 |
+
+这些文件都带 YAML frontmatter（`name` / `description` / `keywords`），是标准 skill 格式，
+主流 Agent 框架（Claude Code、DSH 等）可直接识别，无需转换。
+
+### 9.1 安装到 Agent 的 skills 目录
+
+以 Claude Code / DSH 的 `~/.claude/skills/` 为例，在仓库根执行：
+
+```bash
+mkdir -p ~/.claude/skills/jqcli
+cp SKILL.md      ~/.claude/skills/jqcli/
+cp skills/*.md   ~/.claude/skills/jqcli/
+```
+
+装好后，Agent 遇到「跑个回测」「领今天积分」「看下策略列表」这类请求会自动加载这个 skill。
+其他框架（Cursor、Cline、自建 Agent）换成各自的 skills 目录，目录名建议 `jqcli`。
+
+### 9.2 不安装也能用
+
+把仓库路径告诉 Agent，让它先读 `SKILL.md`，效果与安装一致。
+只想要单一能力时，把对应的 `skills/jqcli-<模块>-workflow.md` 单独交给它即可。
+
+### 9.3 给 Agent 的三条硬约定
+
+`SKILL.md` 里已写死，这里重复一遍，因为它们直接决定成败：
+
+1. **参数位置**：`--account` 必须写在命令之前（`jqcli --account 1 sf`），`--json` 必须写在命令之后；写错位置不报错，但静默不生效。
+2. **回测日志格式**：策略里必须 `from jqtool import *`，并用 `log.info("[交易] ...")` / `log.info("[盘后] ...")` 打印，否则日志无法解析成交易与持仓。
+3. **危险 flag**：`--use-credit`（扣积分）、`--cdp`（会开可见窗口并接管本地 Chrome）必须由人确认后再用。

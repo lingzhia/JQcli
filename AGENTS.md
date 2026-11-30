@@ -33,8 +33,8 @@ CLI 层      cli/__main__.py + cli/commands/*（@output_handler）
 | `jqtools/` | 策略侧自定义库（`jqtool.py` + 4 个 `jqtrade_*.py`）；配置由 `jqcli tools` 管理并注入上传 |
 | `tests/` | 49 个 `test_*.py`（含 1 个集成 `test_http_regression.py`） |
 | `designs/` | 设计方案（概述/原则/结构/架构/调度权威/传输/jqtools） |
-| `docs/` | USAGE（用法）/ test-guide（验收判据） |
-| `skills/` | 各模块 Agent 工作流（`jqcli-*.md`，含 auth/backtest/strategy/research/score/community） |
+| `docs/` | CLI-REFERENCE（全量命令参数）/ USAGE（用法）/ test-guide（验收判据） |
+| `skills/` | 各模块 Agent 工作流（`jqcli-*.md`，含 auth/backtest/strategy/research/score/community）；与 `SKILL.md` 一起构成可安装的 Agent Skill |
 
 
 ## Development Commands
@@ -84,6 +84,7 @@ python3 tests/test_qmt_jq_sync.py       # 单文件（多数文件自带 __main_
 | `core/config.ini.example` | 配置模板（随包分发）→ 首次运行生成 `~/.jqcli/config.ini`（`[settings]`/`[account_N]`/`[paths]`/`[transport]`） |
 | `pyproject.toml` | setuptools 打包；`jqcli = cli.__main__:main`；Python >= 3.10 |
 | `designs/05-dispatch.md` | 模式选择/调度白名单的唯一权威来源 |
+| `docs/CLI-REFERENCE.md` | 全部 11 个命令、52 个子命令的逐条参数（改 CLI 参数必须同步，`tests/test_docs_reference.py` 守着） |
 | `docs/test-guide.md` | 逐命令验收判据（输出文案 + 退出码） |
 | `SKILL.md` | Agent 用法主文档（自适应安装/命令表/全局参数/策略文件要求） |
 

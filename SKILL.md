@@ -11,8 +11,26 @@ description: |
   - 用户要求操作研究环境文件
   - 用户要求浏览社区帖子 / 克隆社区策略
 keywords: jqcli, score, query, backtest, cancel, strategy, research, community, joinquant, 聚宽, 社区
+---
 
 # JQCLI - 聚宽 AI Agent Skill
+
+## 本文件的挂载方式
+
+本文件与 `skills/jqcli-*.md` 都是标准 Agent Skill（YAML frontmatter 含 `name` / `description` / `keywords`）。
+装进 Agent 的 skills 目录即可被自动加载（以 Claude Code / DSH 的 `~/.claude/skills/` 为例，在仓库根执行）：
+
+```bash
+mkdir -p ~/.claude/skills/jqcli
+cp SKILL.md     ~/.claude/skills/jqcli/
+cp skills/*.md  ~/.claude/skills/jqcli/
+```
+
+其他框架换成各自的 skills 目录。不挂载也能用——让 Agent 直接读本文件即可。
+
+- 分模块工作流：`skills/jqcli-{auth,score,strategy,backtest,research,community}-workflow.md`
+- 全部命令与参数：`docs/CLI-REFERENCE.md`（11 个顶层命令、52 个子命令）
+- 人类用户手册：`docs/USAGE.md`
 
 ## Agent 使用流程
 

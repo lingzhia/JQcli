@@ -4,6 +4,7 @@ description: |
   聚宽策略管理工作流。通过 jqcli strategies 命令管理平台上的策略。
   命令：list / create / show / code / run / replace / rename / delete / history / cancel / result / error
 keywords: jqcli, strategy, 策略, jqcli strategies, 取消回测, cancel
+---
 
 # JQCLI 策略管理工作流
 

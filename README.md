@@ -116,17 +116,21 @@ jqcli backtest my_strategy.py --start 2026-01-01 --end 2026-06-11 --capital 1000
 
 ```text
 jqcli
-├── setup          初始化引导：配齐配置与账号，并自检
-├── query          查积分余额
+├── setup          初始化引导：配置、账号、自定义库，并登录自检
+├── config         查看 / 修改本地配置项（不需要登录）
+├── tools          自定义库（jqtools）检查、配置与上传
 ├── score          执行每日积分任务（签到 + 阅读）
-├── auth           登录 / 登录状态 / 多账号增删改查
-├── strategies     平台策略：列表、看代码、运行、历史回测记录
-├── backtest       本地策略一键回测；本地历史库查询；日志解析
-├── research       研究环境（Jupyter）文件：列表、下载、上传、删除
-└── community      社区：最新帖子、帖子详情、克隆社区策略
+├── query          查询积分
+├── auth           账号登录、状态、多账号增删改查
+├── strategies     平台策略与回测记录
+├── backtest       本地策略一键回测、日志解析
+├── research       研究环境（Jupyter）文件
+├── community      社区帖子与策略克隆
+└── probe          浏览器规格录制与 HTTP 对照（开发用）
 ```
 
-每个子命令下还有二级动作，用 `jqcli <命令> --help` 查看，例如 `jqcli strategies --help`。
+共 11 个顶层命令、52 个子命令。二级动作用 `jqcli <命令> --help` 查看，
+完整参数见 [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md)。
 
 ### 全局参数
 
@@ -216,15 +220,54 @@ CLI 层        cli/            命令行解析、输出格式化、退出码
 
 仓库的 `.gitignore` 仍然保留这些目录名，作为误操作兜底。
 
+## 给 AI Agent 使用
+
+仓库自带一套 Agent Skill，让 AI 直接驱动 jqcli，而不是现学命令：
+
+| 文件 | 覆盖能力 |
+|------|----------|
+| `SKILL.md` | 主 skill：命令表、参数、策略文件要求、Agent 行为约定 |
+| `skills/jqcli-auth-workflow.md` | 登录、登录态、多账号 |
+| `skills/jqcli-score-workflow.md` | 每日积分任务 |
+| `skills/jqcli-strategy-workflow.md` | 策略管理与回测记录 |
+| `skills/jqcli-backtest-workflow.md` | 一键回测与日志解析 |
+| `skills/jqcli-research-workflow.md` | 研究环境文件 |
+| `skills/jqcli-community-workflow.md` | 社区浏览与策略克隆 |
+
+它们都是带 YAML frontmatter（`name` / `description` / `keywords`）的标准 skill 文件，
+主流 Agent 框架可直接识别，不需要额外转换。
+
+### 安装到 Agent
+
+按所用 Agent 的 skill 目录放置即可。以 Claude Code / DSH 的 `~/.claude/skills/` 为例：
+
+```bash
+mkdir -p ~/.claude/skills/jqcli
+cp SKILL.md          ~/.claude/skills/jqcli/
+cp skills/*.md       ~/.claude/skills/jqcli/
+```
+
+其他框架（Cursor、Cline、自建 Agent 等）换成各自的 skills 目录，目录名用 `jqcli`。
+装好后 Agent 在处理「跑回测」「领积分」「看策略」这类请求时会自动加载。
+
+不安装也能用：把仓库路径告诉 Agent，让它先读 `SKILL.md`，效果一样。
+只想给单一能力时，把对应的 `skills/jqcli-<模块>-workflow.md` 单独交给它即可。
+
+### Agent 拿到后能做什么
+
+- 零浏览器完成每日签到与阅读积分（HTTP 直连，滑块自动求解）
+- 一键回测：上传策略 → 运行 → 轮询 → 下载日志 → 解析成 `trades.json` / `holdings.json` / `summary.json`
+- 策略与研究环境文件的批量操作、社区策略克隆
+- 所有命令支持 `--json`，便于程序化判断成功与否
+
 ## 文档
 
-- `SKILL.md` — 面向 AI Agent 的完整用法（命令表、参数、策略文件要求）
+- `docs/CLI-REFERENCE.md` — **全部 11 个命令、52 个子命令的逐条参数说明**
 - `docs/USAGE.md` — 人类可读的使用说明与回测流程
+- `SKILL.md` — 面向 AI Agent 的完整用法（也用于安装 skill，见上一节）
 - `docs/test-guide.md` — 每个命令的验收标准
 - `designs/` — 设计文档，`05-dispatch.md` 是传输模式决策的唯一权威
 - `AGENTS.md` — 协作约定（提交规范、测试要求、代码风格）
-
-各模块的 Agent 工作流在 `skills/jqcli-*.md`。
 
 ## 许可
 
