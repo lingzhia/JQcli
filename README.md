@@ -18,8 +18,8 @@
 ### 方式一：源码安装（推荐）
 
 ```bash
-git clone https://github.com/lingzhia/LingJQcli.git
-cd LingJQcli
+git clone https://github.com/lingzhia/JQcli.git
+cd JQcli
 python3 -m pip install -e .
 jqcli --help
 ```
@@ -48,7 +48,7 @@ playwright install chromium
 ### 验证安装
 
 ```bash
-jqcli --help          # 应打印 8 组子命令
+jqcli --help          # 应打印子命令列表
 jqcli setup --check   # 只读体检：环境、配置、账号、登录态、接口连通性
 ```
 
@@ -102,7 +102,7 @@ jqcli setup --check --json      # 只读体检，返回 ready/code 供程序判�
 jqcli backtest my_strategy.py --start 2026-01-01 --end 2026-06-11 --capital 100000
 ```
 
-策略文件需要 `from jqtool import *`（模块在 **LingStrategies 仓库** `jqtools/`，本仓库不再内置），这样回测日志才能被解析成交易与持仓。
+策略文件需要 `from jqtool import *`（库源码在本仓库 `jqtools/`，由 `jqcli tools upload` 注入配置后上传到研究环境），这样回测日志才能被解析成交易与持仓。
 
 ## 命令总览
 
@@ -164,10 +164,9 @@ jqcli strategies list --json          # --json / --debug：写在子命令之后
 playwright install chromium
 ```
 
-不用 `score` 的话，可以不装 Chromium——其余命令的 HTTP 路径不依赖它。内置 Chromium 缺失时
-程序会直接报错并提示安装，不会偷偷改用系统 Chrome。
+只要不加 `--browser`/`--cdp`、也不依赖上表的降级兜底，就始终不会碰 Chromium——不装也能跑全部 HTTP 路径。内置 Chromium 缺失时程序会直接报错并提示安装，不会偷偷改用系统 Chrome。
 
-**登录时的一个例外**：`auth login` 默认走 HTTP，遇到滑块验证码会直接失败，不会像 `auth update` 那样自动打开浏览器。需要滑块登录时显式指定：
+**登录**：`auth login` 与 `auth update` 都走 HTTP，遇到滑块验证码（code 105）会自动取图、模板匹配、带 `valideCode` 重放，全程不开浏览器。只有连续失败（服务端限频）时才需要手动兜底：
 
 ```bash
 jqcli --cdp auth login         # 开发模式：可见窗口里手动完成一次滑块登录
@@ -187,9 +186,9 @@ CLI 层        cli/            命令行解析、输出格式化、退出码
              modules/        浏览器自动化（Playwright）
 ```
 
-默认策略是 **HTTP 优先**：能直连接口就不开浏览器，省时间也省资源。少数强依赖页面交互的操作（如签到）强制走浏览器；少数接口在 HTTP 失败时自动降级到浏览器。可以用 `--http` / `--browser` / `--cdp` 手动指定，决策细节见 `designs/05-dispatch.md`。
+默认策略是 **HTTP 优先**：能直连接口就不开浏览器，省时间也省资源。签到与滑块登录都已 HTTP 化；少数接口在 HTTP 失败时自动降级到浏览器（走内置 Chromium，不依赖系统 Chrome）。可以用 `--http` / `--browser` / `--cdp` 手动指定，决策细节见 `designs/05-dispatch.md`。
 
-其余支撑模块：日志解析（把回测日志变成结构化交易/持仓）、本地历史库（SQLite，记录每次回测的指标）、策略侧工具（`jqtools/` 已迁到 LingStrategies 仓库，运行在聚宽策略里）。
+其余支撑模块：日志解析（把回测日志变成结构化交易/持仓）、本地历史库（SQLite，记录每次回测的指标）、策略侧工具（`jqtools/`，运行在聚宽策略里，配置由 `jqcli tools` 管理）。
 
 ## 数据落盘
 

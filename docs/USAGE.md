@@ -21,7 +21,7 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 |----------|------|
 | **（默认）** | hybrid：HTTP 优先，失败按 `FALLBACK_WHITELIST` 决定是否降级浏览器 |
 | `--http` | 强制 HTTP（失败直接报错，不降级） |
-| `--browser` / `--agent` | 强制浏览器（**默认方案**）：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭，不依赖系统 Chrome |
+| `--browser` / `--agent` | 强制浏览器：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭，不依赖系统 Chrome |
 | `--cdp` | **开发模式**，非常规入口：窗口可见，可接管本地 9222 上的 Chrome（含手动登录的会话），结束后保留浏览器。需要系统 Chrome |
 
 `BROWSER_ONLY_OPERATIONS = {}` — 当前没有浏览器独占操作（积分任务已于 2026-11-28 改为纯 HTTP）。
@@ -41,7 +41,7 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 | **积分任务** | 自动签到 + 阅读文章领取积分 |
 | **策略管理** | 创建、打开、下载策略代码、运行回测 |
 | **研究环境** | 文件操作（上传/下载/删除/列出） |
-| **回测执行** | 支持本地策略文件一键回测；细粒度的 list/show/stats/logs/rm |
+| **回测执行** | 本地策略文件一键回测；回测历史（本地 SQLite 与平台）查询、统计、日志、交易、持仓 |
 | **社区** | 浏览最新帖子、查看详情、克隆带回测的社区策略 |
 | **结果分析** | 收益曲线、交易明细、持仓数据 |
 
@@ -55,8 +55,8 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集，覆盖积分、策略�
 
 ```bash
 # 方式一：源码安装（推荐，editable，改代码立即生效）
-git clone https://github.com/lingzhia/LingJQcli.git
-cd LingJQcli
+git clone https://github.com/lingzhia/JQcli.git
+cd JQcli
 python3 -m pip install -e .
 
 # 方式二：一键脚本（检查安装状态、比对版本、补装依赖）
@@ -69,7 +69,7 @@ bash scripts/jq_query
 装完验证：
 
 ```bash
-jqcli --help          # 打印 8 组子命令
+jqcli --help          # 打印全部子命令
 jqcli setup --check   # 只读体检：环境、配置、账号、登录态、接口连通性
 ```
 
@@ -111,6 +111,8 @@ jqcli setup --check --json    # 只读体检，返回 {ready, code, checks[]}
 | `--force` | 覆盖同名账号 |
 | `--no-login` | 只写配置不登录 |
 | `--full` | 自检追加社区最新帖与本地回测历史库 |
+| `--set-default` / `--no-set-default` | 是否把本次写入的账号设为默认（默认设为默认） |
+| `--timeout` | 单步网络超时秒数 |
 
 密码取值优先级：`--password-stdin` > 环境变量 `JQCLI_PASSWORD` > `--password` > 交互输入。
 退出码：`0` 已就绪、`1` 未就绪（`--json` 的 `code` 给出原因）、`2` 参数错误。
@@ -119,6 +121,9 @@ jqcli setup --check --json    # 只读体检，返回 {ready, code, checks[]}
 生成一个只有 `[settings]`/`[paths]`/`[transport]` 的空骨架（模板在
 `core/config.ini.example`），账号需要自己加或用 `jqcli setup`。路径可用环境变量
 `JQCLI_HOME` 整体改掉。
+
+**日常改配置用 `jqcli config`**（见 4.0.2）：它能列出并修改全部配置项，不联网、不需要登录，
+比手工编辑 INI 安全（自动校验、写后 chmod 600）。下面的手工方式只在特殊场景下用。
 
 手工填法：
 
@@ -132,7 +137,7 @@ jqcli auth add -n account1 -u 你的手机号 -p 你的密码
 # 注意：下面的 username / password 是占位示例，原样照抄会被识别为「未配置账号」，请换成真实值
 [settings]
 active_index = 0                 # 当前默认账号的序号（0 表示 account_0）
-max_verification_attempts = 5    # 滑块验证码重试次数
+max_verification_attempts = 5    # 登录验证码最大尝试次数
 
 [account_0]
 name = 主要账号
@@ -175,9 +180,9 @@ jqcli --account 15500000000 strategies list   # 按手机号
 |------|------|-----------|
 | httpx | 直连聚宽接口 | 几乎所有命令（默认路径） |
 | playwright | 浏览器自动化 | 浏览器模式与自动降级的操作（内置 Chromium，不依赖系统 Chrome） |
-| opencv-python | 滑块缺口识别 | 仅滑块登录 |
-| Pillow | 图片处理 | 仅滑块登录 |
-| ddddocr | 文字识别 | 仅滑块登录 |
+| opencv-python | 滑块缺口识别 | 登录 + 积分领奖 |
+| Pillow | 图片处理 | 登录 + 积分领奖 |
+| ddddocr | 文字识别 | 浏览器登录兜底 |
 
 > `opencv-python` + `Pillow` 现在是 HTTP 登录与积分任务的必需依赖（滑块识别用模板匹配）；
 > `ddddocr` 仍只服务浏览器路径的文字识别。
@@ -186,7 +191,7 @@ jqcli --account 15500000000 strategies list   # 按手机号
 
 ## 3. Python API 速查表
 
-> `JQClient` 是唯一 Python API 入口；完整方法签名见 [`api/client.py`](api/client.py)。
+> `JQClient` 是唯一 Python API 入口；完整方法签名见 [`api/client.py`](../api/client.py)。
 
 ### 认证 / 会话
 
@@ -243,7 +248,7 @@ jqcli --account 15500000000 strategies list   # 按手机号
 |------|------|
 | `client.list_research_files(subdir?)` | 列出文件（支持子目录） |
 | `client.show_research_file(name)` | 查看文件内容（不写入本地） |
-| `client.create_research_file(name, type)` | 创建文件（`type`：`notebook` / `text` / `folder` / `python2`） |
+| `client.create_research_file(name, type)` | 创建文件（`type`：`notebook` / `text` / `folder` / `terminal`；不传则按后缀判断，`.ipynb` 视为 notebook，其余为 text） |
 | `client.delete_research_files(names, permanent?)` | 删除文件（`permanent=True` 不进回收站） |
 | `client.rename_research_file(old, new)` | 重命名文件 |
 | `client.download_file(name, save_dir?)` | 下载文件 |
@@ -296,7 +301,7 @@ CLI 命令分为**纯本地命令**和**网络相关命令**两类：
 jqcli probe list                        # 已登记的操作与基线状态
 jqcli probe show run_score_task         # 进哪个页面、点哪些按钮、必须发哪些请求
 jqcli probe record run_score_task --yes # 真实浏览器跑一遍，写基线（会改变账户状态）
-jqcli probe compare run_score_task --yes# HTTP 跑一遍并与基线比对
+jqcli probe compare run_score_task --yes # HTTP 跑一遍并与基线比对
 ```
 
 - `missing` 只按规格里的**关键请求**判定（基线里混着页面加载的辅助 XHR，不参与判定）；
@@ -317,7 +322,7 @@ jqcli probe compare run_score_task --yes# HTTP 跑一遍并与基线比对
 ### 4.0.1 初始化与自检
 
 ```bash
-jqcli setup                     # 交互引导：配置 → 账号 → 登录 → 自检
+jqcli setup                     # 交互引导：环境 → 配置 → 账号 → 库配置 → 登录 → 库上传 → 自检
 jqcli setup --check             # 只读体检，不改任何配置
 jqcli setup --check --json      # 同上，输出结构化结果给脚本/Agent
 ```
@@ -341,7 +346,8 @@ jqcli setup --check --json      # 同上，输出结构化结果给脚本/Agent
 }
 ```
 
-`steps[].status` 取值 `ok`/`created`/`skipped`/`failed`/`unverified`；`code` 见 2.2。
+`steps[].status` 取值 `ok`/`created`/`skipped`/`failed`/`unverified`；
+`code` 取值 `OK` / `NEED_CREDENTIALS` / `NEED_CAPTCHA` / `AUTH_FAILED` / `MISSING_DEPENDENCY` / `CONFIG_INVALID` / `NETWORK_ERROR` / `TIMEOUT`。
 
 **jqtools 自定义库**：`jqtool.py`（日志同步/飞书告警）和交易桥 `jqtrade*.py` 里需要
 手工填的配置也归 setup 管。流程是先问「是否开启某功能」，开启才追问它对应的项
@@ -441,7 +447,7 @@ jqcli strategies code <名称> <保存路径>
 jqcli strategies run <名称> [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--capital N]
 
 # 查看回测历史（history 子命令组，--strategy 必填）
-jqcli strategies history ls --strategy <名称> [--status done|failed|runing]
+jqcli strategies history ls --strategy <名称> [--status all|done|failed|running] [--limit N] [--all]
 jqcli strategies history stats <回测ID>    # 查看统计指标
 jqcli strategies history detail <回测ID>   # 查看详情(含源码)
 jqcli strategies history log <回测ID>       # 查看日志
@@ -519,7 +525,7 @@ jqcli backtest /path/to/strategy.py --start 2024-01-01 --end 2025-12-31 --use-cr
 jqcli backtest <策略文件路径> [--start ... --end ... --capital ... --frequency ... --use-credit]
 
 # 回测平台上已有策略
-jqcli strategies run <策略名> [--start ... --end ... --capital ... --frequency ... --use-credit]
+jqcli strategies run <策略名> [--start ... --end ... --capital ... --frequency ...]
 ```
 
 #### 4.3.2 `backtest history` 本地 SQLite 回测历史
@@ -576,7 +582,7 @@ jqcli research show <文件名>
 
 # 创建文件
 jqcli research create <名称> [类型]
-# 类型: notebook(默认) / text / folder / python2
+# 类型: notebook / text / folder / terminal（不传则按后缀判断：.ipynb→notebook，其余→text）
 
 # 删除文件
 jqcli research delete <名称...>
@@ -592,31 +598,69 @@ jqcli research download <名称> [保存目录]
 jqcli research upload <本地文件路径>
 ```
 
+### 4.4.1 社区浏览与策略克隆
+
+```bash
+# 列出最新帖子（默认按发布时间倒序）
+jqcli community latest [--page-size N] [--max-pages N] [--until YYYY-MM-DD]
+                       [--tags 标签ID,...] [--since-id 帖子ID]
+
+# 看帖子详情（正文 + 讨论区）
+jqcli community detail <帖子ID> [--reply-page N] [--reply-pages N] [--all-replies] [--with-backtest-stats]
+
+# 把帖子里的策略（连同回测）克隆到自己的策略库
+jqcli community clone-strategy <帖子ID> [--backtest-id ID] [--reply-id ID] --yes
+```
+
+`--since-id` 用于增量拉取（遇到该 ID 就停）。`clone-strategy` 会在你的账号下新建策略，
+属于有副作用操作，必须显式 `--yes`。
+
+### 4.4.2 账号管理
+
+`auth` 管"这台机器上记着哪些账号、当前默认用哪个"，不改平台侧任何数据。
+
+```bash
+jqcli auth status                 # 当前账号与登录态
+jqcli auth list                   # 所有已配置账号（带索引）
+jqcli auth add -n account1 -u 手机号 -p 密码
+jqcli auth switch <索引>           # 改默认账号（写 active_index），索引看 auth list
+jqcli auth rename <索引> -n 新名
+jqcli auth delete <索引>           # 只删本地记录，不登出当前会话
+jqcli auth login                  # 强制重新登录，刷新 cookie
+jqcli auth update                 # 检查登录态，失效自动重登
+jqcli auth logout                 # 清除本地登录态缓存
+```
+
+只想这一次用别的账号，加 `--account`（见 2.3），不要动 `auth switch`——
+后者会持久改变默认账号。
+
 ### 4.5 传输模式切换
 
 ```bash
-# hybrid 模式（默认）：HTTP 优先,失败按白名单 fallback 浏览器
+# 默认 = hybrid：HTTP 优先，仅白名单内的 op 在 HTTP 失败后才降级浏览器
 jqcli strategies list
-jqcli score                  # 积分任务（HTTP，自动解滑块）
+jqcli score                  # 积分任务（纯 HTTP，自动解滑块）
 
-# 浏览器模式（默认方案）：内置 Chromium、无头、结束关闭
-jqcli --browser score
+# 强制浏览器（--browser 与 --agent 完全等价）：内置 Chromium、无头、结束关闭
+jqcli --browser strategies list
+jqcli --agent strategies list
 jqcli --browser --cookies-file /path/to/cookies.json score
-jqcli --agent strategies list        # 与 --browser 等价
 
 # 开发模式：可见窗口，可接管本地 9222 上的 Chrome，结束后保留（需系统 Chrome）
 jqcli --cdp strategies list
 
-# HTTP 模式（直接 httpx 调 API,最快最稳,无浏览器,失败不降级）
+# 强制 HTTP（直接 httpx 调 API，最快最稳，无浏览器，失败不降级）
 jqcli --http query
 jqcli --http strategies list
 
 ```
 
-可用的模式 flag：`--browser` / `--agent`（两者等价，默认方案）/ `--cdp`（开发模式）/ `--http`（默认 hybrid）。
+四种模式：**默认 hybrid** / `--http`（强制 HTTP）/ `--browser`、`--agent`（强制浏览器，两者等价）/ `--cdp`（开发模式，强制浏览器且窗口可见）。
+只有 `--cdp` 需要系统 Chrome；`--browser` 与 hybrid 的降级路径都用 Playwright 内置 Chromium。
 
-必须开浏览器的情况只剩两类：显式加 `--browser` 的命令，以及三个会自动降级的
-操作（`auth update`、回测交易记录、回测持仓）——这些走的是内置 Chromium，不需要系统 Chrome。
+必须开浏览器的情况只剩两类：显式加 `--browser` 的命令，以及四个会自动降级的
+操作（`auth update`、回测交易记录、回测持仓、`score` 在服务端限频时的兜底）——
+这些走的是内置 Chromium，不需要系统 Chrome。
 `score` 与 `auth login` 的滑块都已 HTTP 化，连浏览器内核都不碰。完整对照表见 README 的「哪些功能必须用浏览器」。
 
 ### 4.6 全局参数
@@ -625,8 +669,8 @@ jqcli --http strategies list
 |------|------|
 | `--debug` | 开启调试模式，截图存到 `~/.jqcli/img/` |
 | `--account <账号>` | 临时指定账号（**不改默认账号**）。支持索引/名称/手机号。**必须在子命令前**：`jqcli --account 1 strategies list` |
-| `--browser` | 强制浏览器模式（默认方案）：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭 |
-| `--agent` | 同 `--browser`（保留兼容）；也是默认走的那条路 |
+| `--browser` | 强制浏览器模式：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭 |
+| `--agent` | 同 `--browser`（保留兼容，两者完全等价） |
 | `--cdp` | 开发模式：可见窗口，可接管本地 9222 上的 Chrome，结束后保留浏览器（需要系统 Chrome）。排查页面交互时用 |
 | `--http` | 强制 HTTP 模式（纯 httpx,不调浏览器,失败不降级） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
@@ -734,8 +778,8 @@ strategy_directory/
 
 ## 7. jqtools 上传工具
 
-> **代码位置**：`jqtools/` 已迁到 **LingStrategies 仓库**（`LingStrategies/jqtools/`）。
-> jqcli 不再内置该目录，本节只说明策略侧怎么用。
+> **代码位置**：`jqtools/` 就在本仓库根目录，随包一起分发（editable 与 wheel 安装都包含）。
+> 需要改配置或重新上传时用 `jqcli tools`（见 4.0.3），不必手工改源码。
 
 上传时放两个文件：基础库 `jqtool.py`（不用改名）+ 四套交易桥之一改名 `jqtrade.py`。
 
@@ -755,7 +799,7 @@ from jqtool import *
 没上传交易桥也能跑（只有日志同步与飞书）；此时 `get_asset` / `get_positions` /
 `get_orders` / `get_trades` / `check_*_jq_sync` 这些名字**不存在**，调会 NameError。
 
-### 7.2 日志格式（决定 `backtest parse` 能否解析）
+### 7.1 日志格式（决定 `backtest parse` 能否解析）
 
 `jqcli backtest parse` 靠两条固定格式的行抽数据，字段标签必须字面匹配：
 
@@ -769,7 +813,7 @@ from jqtool import *
 - 大小写与全半角都要一致；`日期` 用 `YYYY-MM-DD`、`时间` 用 24 小时制。
 - 正则定义见 `modules/parse/log_parser.py`，完整字段说明见 [SKILL.md](../SKILL.md)。
 
-### 7.3 告警标签
+### 7.2 告警标签
 
 交易桥内置一批告警标签（同花顺桥如 `[THS委托成功]`、`[THS派发异常]`），随 `from jqtool import *` 一起启用，用于把跟单信号与异常写进回测日志、必要时推送飞书。标签全集与配置见 [designs/07-jqtools.md](../designs/07-jqtools.md)。
 

@@ -61,13 +61,13 @@ setup 管理——按功能开关收集，只问已开启功能的配置项，�
 **安装**（要求 Python 3.10+）：
 
 ```bash
-git clone https://github.com/lingzhia/LingJQcli.git
-cd LingJQcli
+git clone https://github.com/lingzhia/JQcli.git
+cd JQcli
 python3 -m pip install -e .     # 装完 jqcli 就在 PATH 里
-jqcli --help                    # 能打印 8 组子命令即成功
+jqcli --help                    # 能打印子命令列表即成功
 ```
 
-页面交互（浏览器模式）需要 `playwright install chromium` 装内置 Chromium，**不依赖系统 Google Chrome**；`jqcli score` 与滑块登录已走纯 HTTP（依赖 numpy + opencv-python + Pillow，随包安装），连浏览器内核都不需要。只有 `--cdp` 开发模式才去找系统 Chrome。
+页面交互（浏览器模式）需要 `playwright install chromium` 装内置 Chromium，**不依赖系统 Google Chrome**；`jqcli score` 与滑块登录已走纯 HTTP（依赖 opencv-python + Pillow，numpy 由 opencv 自动带入，随包安装），连浏览器内核都不需要。只有 `--cdp` 开发模式才去找系统 Chrome。
 不方便装包时可以用 `bash scripts/jq_<命令>` 从源码直接跑。
 
 手工分步的话，依次做这三步：
@@ -124,8 +124,8 @@ for code, pos in positions.items():
     log.info(f"  {code}: 成本={cost} 现价={price} 浮盈={pnl} 持仓={days}天")
 ```
 
-> 字段标签必须字面匹配（大小写/全半角），`{date}` 用 `YYYY-MM-DD`、`{HH:MM}` 用 24h 时分。完整字段清单见 [modules/parse/log_parser.py](modules/parse/log_parser.py) 的 3 条正则（`_TRADE_RE` / `_HEADER_RE` / `_HOLD_RE`）。
-> 告警标签（同花顺桥如 `[THS委托成功]` / `[THS派发异常]`）由交易桥自己打，与 `from jqtool import *` 一并启用；jqtools 代码在 LingStrategies 仓库，标签全集见 [designs/07-jqtools.md](designs/07-jqtools.md)。
+> 字段标签必须字面匹配（大小写/全半角），`{date}` 用 `YYYY-MM-DD`、`{HH:MM}` 用 24h 时分；`方向` 是自由文本（正则按 `\S+` 取），常见取值买入/卖出/止损/重试。完整字段清单见 [modules/parse/log_parser.py](modules/parse/log_parser.py) 的 3 条正则（`_TRADE_RE` / `_HEADER_RE` / `_HOLD_RE`）。
+> 告警标签（同花顺桥如 `[THS委托成功]` / `[THS派发异常]`）由交易桥自己打，与 `from jqtool import *` 一并启用；jqtools 代码就在本仓库 `jqtools/`，标签全集见 [designs/07-jqtools.md](designs/07-jqtools.md)。
 
 ### `jqcli backtest parse` 解析逻辑
 
@@ -142,7 +142,7 @@ for code, pos in positions.items():
 | 初始化引导 / 体检 | `jqcli setup [--check] [--yes -u 手机号 --password-stdin]` |
 | 执行积分任务 | `jqcli score` |
 | 查询积分 | `jqcli query` |
-| 一键回测 | `jqcli backtest <文件> [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--capital N] [--frequency daily|minute|tick]` |
+| 一键回测 | `jqcli backtest <文件> [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--capital N] [--frequency daily\|minute\|tick]` |
 | 取消运行中回测 | `jqcli strategies cancel <回测ID>` |
 | 策略管理 | `jqcli strategies <子命令>` |
 | 研究环境 | `jqcli research <子命令>` |
@@ -150,7 +150,7 @@ for code, pos in positions.items():
 | 浏览器规格录制 / HTTP 对照 | `jqcli probe <子命令>` |
 | 社区浏览/克隆 | `jqcli community {latest\|detail\|clone-strategy}` |
 | 账号管理 | `jqcli auth <子命令>` |
-| 模式选择（顶层） | `--http` 强制 HTTP；`--browser`/`--agent`（默认）内置 Chromium、无头、结束关闭；`--cdp` 开发模式：可见、可接管、结束保留（需系统 Chrome）；`--trace-network` 录 HAR |
+| 模式选择（顶层） | 默认 hybrid（HTTP 优先，白名单内失败才降级浏览器）；`--http` 强制 HTTP；`--browser`/`--agent`（等价）强制浏览器，内置 Chromium、无头、结束关闭；`--cdp` 开发模式：可见、可接管、结束保留（需系统 Chrome）；`--trace-network` 录 HAR |
 
 ### 积分任务
 
@@ -213,9 +213,10 @@ jqcli auth login            # 默认走 HTTP，刷新 cookie 与登录态
 jqcli --cdp auth login      # 滑块连续解不开时，用可见窗口手动过一次
 ```
 
-`login` 不在自动降级白名单里：HTTP 登录遇验证码会直接失败（`--json` 里
-`code` 为 `NEED_CAPTCHA`），不会自己开浏览器。需要滑块登录时显式加
-`--browser`；登录成功后 cookie 落盘到 `~/.jqcli/`，后续 HTTP 命令直接复用。
+`login` 不在自动降级白名单里，但 HTTP 登录已能自己解滑块：服务端返回 `105`
+（登录次数过多）时，自动取验证码图、模板匹配定位缺口、带 `valideCode` 重放同一个
+登录请求，全程不开浏览器。只有连续求解失败时才需要 `jqcli --cdp auth login` 在可见
+窗口里手动过一次；登录成功后 cookie 落盘到 `~/.jqcli/`，后续 HTTP 命令直接复用。
 
 更多认证管理（status / update / list / switch / add 等）见 `skills/jqcli-auth-workflow.md`。
 
@@ -295,7 +296,7 @@ jqcli research download <文件名> [目录]  # 下载文件
 | `--account <账号>` | 临时指定账号执行本次命令（**不改默认账号配置**）。支持索引/名称/手机号（`1`/`account2`/`15500000000`），**必须在子命令前**：`jqcli --account 1 strategies list`（多命令支持，不止 `auth`） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
 | `--http` | 顶层 flag：纯 HTTP 模式（失败直接返回，不 fallback 到浏览器） |
-| `--browser` / `--agent` | 顶层 flag：强制浏览器模式，两者等价，也是**默认方案**——Playwright 内置 Chromium、无头、独立 context，命令结束**自动关闭**。不依赖系统 Chrome |
+| `--browser` / `--agent` | 顶层 flag：强制浏览器模式，两者完全等价。Playwright 内置 Chromium、无头、独立 context，命令结束**自动关闭**，不依赖系统 Chrome |
 | `--cdp` | 顶层 flag：**开发模式**，不是常规入口。窗口可见、可接管本地 9222 上的 Chrome（含你手动登录的会话），命令结束后**不关闭浏览器**，留给开发期回看。需要系统 Chrome |
 | `--debug` | 调试模式，截图存到 `~/.jqcli/img/` |
 | `--trace-network` | 顶层 flag：浏览器模式下录制网络请求到 `~/.jqcli/traces/*.har`，用于排查 HTTP 实现 |
@@ -320,21 +321,21 @@ from jqtool import *
 # import 阶段自动 setup，策略结束时自动 flush，无需手动调用
 ```
 
-> **沙盒兼容**：`jqtool` 是聚宽平台沙盒里的固定命名，上传时文件就叫 `jqtool.py`（代码在 LingStrategies/jqtools/），按 `from jqtool import *` 即可。
+> **沙盒兼容**：`jqtool` 是聚宽平台沙盒里的固定命名，上传时文件就叫 `jqtool.py`（源码在本仓库 `jqtools/`，由 `jqcli tools upload` 注入配置后上传），按 `from jqtool import *` 即可。
 
 > 回测的起止日期必须在今天之前，否则提交时会被平台拒绝。
 
 ## Agent 行为约定
 
 - 默认不带额外 flag 直接调用命令；遇到走不通的情况，把现象和报错报告给用户，由用户决定下一步。
-- `--use-credit`（扣积分）、`--browser` / `--cdp`（起浏览器、改 cookie 生命周期）属于重资源或危险操作，只在用户明确要求时使用。
+- `--use-credit`（扣积分）属于危险操作，只在用户明确要求时使用；`--cdp` 会开可见窗口并接管本地 Chrome（改动的是你自己的浏览器会话），没有明确要求时不要用，默认的 hybrid/`--browser` 就够。
 
 ## 目录结构
 
 仓库结构与各目录职责：
 
 ```
-LingJQcli/                        # 仓库根
+JQcli/                            # 仓库根
 ├── SKILL.md                      # ← 本文档（Agent 用法主文档）
 ├── README.md                     # 面向人类用户的说明
 ├── scripts/                      # Shell 入口脚本（免安装直接 bash 调用）
@@ -355,7 +356,7 @@ LingJQcli/                        # 仓库根
 │   ├── score/                    # 积分任务
 │   ├── history/                  # 回测历史落库（SQLite，~/.jqcli/backtest_history.db）
 │   └── parse/                    # 日志解析
-├── (jqtools/ 已迁到 LingStrategies 仓库)
+├── jqtools/                      # 策略侧库（jqtool.py + 四套交易桥），由 jqcli tools 注入配置并上传
 ├── skills/                       # 各模块 Agent 工作流（jqcli-*.md）
 ├── docs/                         # 用法手册（USAGE.md）与验收判据（test-guide.md）
 ├── designs/                      # 设计文档，05-dispatch.md 是传输模式决策的权威
