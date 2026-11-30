@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Windows 批处理脚本按 CRLF 检出（cmd 对纯 LF 容错差）
+*.cmd text eol=crlf
+*.bat text eol=crlf
