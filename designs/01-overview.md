@@ -29,7 +29,7 @@ JQCLI 是聚宽（JoinQuant）平台的操作工具集：用统一的 CLI / Pyth
 
 | 角色 | 入口 | 关心什么 |
 |------|------|----------|
-| 人类 | `jqcli`、`scripts/jq_*` | 命令输出、回测报告 |
+| 人类 | `jqcli` | 命令输出、回测报告 |
 | AI Agent | `jqcli` / `JQClient`、`SKILL.md` | 稳定退出码、`ApiResult`、可脚本化 |
 | 策略作者（平台侧） | `from jqtool import *`（模块在 LingStrategies/jqtools/） | 日志同步、交易信号转发（见 [07-jqtools.md](07-jqtools.md)） |
 

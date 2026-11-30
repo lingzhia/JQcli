@@ -77,7 +77,7 @@ python -m cli -h
 ```
 
 页面交互（浏览器模式）需要内置 Chromium，**不依赖系统 Google Chrome**：`playwright install chromium`（Windows 用 `python -m playwright install chromium`）。`jqcli score` 与滑块登录已走纯 HTTP（依赖 opencv-python + Pillow，numpy 由 opencv 自动带入，随包安装），连浏览器内核都不需要。只有 `--cdp` 开发模式才去找系统 Chrome。
-不方便装包时从源码直接跑：macOS/Linux 用 `bash scripts/jq_<命令>`；Windows 用 `scripts\jq.cmd <子命令>`（参数原样透传，全局参数写在子命令之前）。
+不方便装包时在项目根目录用模块方式跑：`python3 -m cli <命令>`（Windows 用 `python -m cli <命令>`），功能与 `jqcli` 完全一致。
 
 手工分步的话，依次做这三步：
 
@@ -347,16 +347,6 @@ from jqtool import *
 JQcli/                            # 仓库根
 ├── SKILL.md                      # ← 本文档（Agent 用法主文档）
 ├── README.md                     # 面向人类用户的说明
-├── scripts/                      # 入口脚本（免安装；POSIX 用 bash scripts/jq_*，Windows 用 scripts\jq.cmd）
-│   ├── jq_install                # 一键安装
-│   ├── jq_score                  # 积分任务
-│   ├── jq_query                  # 查询积分
-│   ├── jq_login                  # 登录测试
-│   ├── jq_backtest               # 一键回测
-│   ├── jq_strategies             # 策略管理
-│   ├── jq_research               # 研究环境文件
-│   ├── jq.cmd                    # Windows 统一入口（scripts\jq.cmd <子命令>）
-│   └── jq_install.cmd            # Windows 安装/检查脚本
 ├── cli/                          # CLI 入口与各子命令（cli/commands/）
 ├── api/                          # JQClient 门面 + 调度层（api/transport/）
 ├── transport/                    # HTTP 端点层（httpx 直连、cookies、重试）

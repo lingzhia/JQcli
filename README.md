@@ -35,30 +35,15 @@ jqcli --help
 
 `-e` 是 editable 安装：改动源码立即生效，适合自己用和二次开发。装完 `jqcli` 就在 PATH 里，任何目录都能调用。
 
-### 方式二：一键脚本
-
-macOS / Linux：
-
-```bash
-bash scripts/jq_install
-```
-
-Windows：
-
-```bat
-scripts\jq_install.cmd
-```
-
-脚本会检查安装状态、必要时补装依赖。已在源码里跑过 `pip install -e .` 的会直接跳过。
-
 ### 浏览器模式准备（可选）
 
 需要浏览器能力的路径统一用 Playwright 内置 Chromium（**不依赖系统 Google Chrome**）。
 只有显式 `--browser` 或 HTTP 自动降级时才用到（具体判断见 [哪些功能必须用浏览器](#哪些功能必须用浏览器)）：
 
 ```bash
-playwright install chromium          # macOS / Linux
-python -m playwright install chromium  # Windows（playwright 可能不在 PATH）
+playwright install chromium              # macOS / Linux
+python -m playwright install chromium    # Windows（playwright 可能不在 PATH）
+```
 
 `--cdp` 是开发模式，走的是系统 Chrome（可接管、可见），只给排查页面交互时用。
 
@@ -71,21 +56,20 @@ jqcli setup --check   # 只读体检：环境、配置、账号、登录态、�
 
 ### 不安装也能跑
 
-`scripts/` 下有一套薄封装，直接用 Python 从源码运行：
+临时试用、或环境里不方便装包时，在项目根目录直接用模块方式运行，功能和 `jqcli` 完全一致：
 
 ```bash
-bash scripts/jq_query
-bash scripts/jq_backtest my_strategy.py --start 2026-01-01 --end 2026-06-11
+cd /path/to/JQcli
+python3 -m cli query
+python3 -m cli backtest my_strategy.py --start 2026-01-01 --end 2026-06-11
 ```
 
-Windows 用同一个入口，子命令跟在后面：
+Windows 把 `python3` 换成 `python`：
 
 ```bat
-scripts\jq.cmd query
-scripts\jq.cmd backtest my_strategy.py --start 2026-01-01 --end 2026-06-11
+cd C:\path\to\JQcli
+python -m cli query
 ```
-
-适合临时试用，或者环境里不方便装包的时候。
 
 ### 卸载
 

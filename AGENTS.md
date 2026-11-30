@@ -30,9 +30,8 @@ CLI 层      cli/__main__.py + cli/commands/*（@output_handler）
 | `transport/` | HTTP 端点函数层 + ApiClient（httpx 会话引擎） |
 | `modules/` | 浏览器操作（`algorithm/`/`score/`/`research/`）+ 历史落盘（`history/`）+ 日志解析（`parse/`） |
 | `core/` | logger / state / login / playwright_manager / captcha / paths / config / doctor / setup_flow |
-| `jqtools/` | **已迁出**到 LingStrategies/jqtools/（回测策略仍须 `from jqtool import *`） |
-| `tests/` | 48 个 `test_*.py`（含 1 个集成 `test_http_regression.py`） |
-| `scripts/` | `jq_install` + 6 个 `jq_*` 薄 wrapper（免安装运行） |
+| `jqtools/` | 策略侧自定义库（`jqtool.py` + 4 个 `jqtrade_*.py`）；配置由 `jqcli tools` 管理并注入上传 |
+| `tests/` | 49 个 `test_*.py`（含 1 个集成 `test_http_regression.py`） |
 | `designs/` | 设计方案（概述/原则/结构/架构/调度权威/传输/jqtools） |
 | `docs/` | USAGE（用法）/ test-guide（验收判据） |
 | `skills/` | 各模块 Agent 工作流（`jqcli-*.md`，含 auth/backtest/strategy/research/score/community） |
@@ -41,10 +40,9 @@ CLI 层      cli/__main__.py + cli/commands/*（@output_handler）
 ## Development Commands
 
 ```bash
-# 安装（二选一）
+# 安装
 pip install -e .            # dev 推荐（editable）
-bash scripts/jq_install     # 版本比对，低版本 --force-reinstall --no-deps 更新
-playwright install chromium # 首次必须
+playwright install chromium # 浏览器模式才需要（积分/登录已纯 HTTP）
 
 # 运行
 jqcli --help
@@ -53,7 +51,7 @@ jqcli setup --check         # 只读体检：环境/配置/登录/接口
 jqcli query                 # 冒烟：验证登录态
 jqcli score                 # 积分任务（签到+阅读）
 jqcli backtest <策略文件> --start 2026-01-01 --end 2026-06-11 --capital 100000
-bash scripts/jq_backtest <args>   # 免安装 wrapper（PYTHONPATH + python -m cli 兜底）
+python3 -m cli <args>             # 免安装：在项目根直接用模块方式跑
 
 # 测试
 pytest tests/test_*.py --ignore=tests/test_http_regression.py   # 单元测试全量

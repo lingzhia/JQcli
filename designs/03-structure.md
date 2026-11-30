@@ -12,10 +12,6 @@ JQCLI/
 ├── README.md                      # 人类快速入口
 ├── TODO.md                        # 待办与已知问题
 │
-├── scripts/                       # Shell 薄包装（免安装可跑）
-│   ├── jq_install / jq_score / jq_query / jq_login
-│   ├── jq_backtest / jq_strategies / jq_research
-│
 ├── cli/                           # ① CLI 层
 │   ├── __main__.py                # argparse 注册 + main()
 │   ├── _output.py                 # @output_handler
