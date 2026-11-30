@@ -99,6 +99,7 @@ LingQuant CapitalAllocator 多策略容器：
 """
 
 import inspect
+import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 __version__ = "0.4.1"
@@ -259,12 +260,16 @@ def _find_order_fn(name: str):
             frame = frame.f_back
     except Exception:
         pass
-    try:
-        from jqdata import __dict__ as _jq  # type: ignore
-        fn = _jq.get(name)
-        return fn if callable(fn) else None
-    except Exception:
+    # 只在 jqdata 已被 import 时走它（聚宽环境里它本来就在 sys.modules）。
+    # 不能用 `from jqdata import __dict__`：本地回测没有 jqdata 或不打算用它，
+    # 这句会触发一次真实导入，而 jqdata 导入过程要连聚宽 Redis
+    # （be.mmszxc.xin:61767 / 124.71.193.108:60020），连不上就卡二十秒。
+    # 2026-11-30 实测：1410 个交易日的回测被这条兜底拖到每笔交易卡一次超时。
+    _jq = sys.modules.get("jqdata")
+    if _jq is None:
         return None
+    fn = getattr(_jq, name, None)
+    return fn if callable(fn) else None
 
 
 def _find_platform_fn(name: str):
@@ -282,12 +287,16 @@ def _find_platform_fn(name: str):
             frame = frame.f_back
     except Exception:
         pass
-    try:
-        from jqdata import __dict__ as _jq  # type: ignore
-        fn = _jq.get(name)
-        return fn if callable(fn) else None
-    except Exception:
+    # 只在 jqdata 已被 import 时走它（聚宽环境里它本来就在 sys.modules）。
+    # 不能用 `from jqdata import __dict__`：本地回测没有 jqdata 或不打算用它，
+    # 这句会触发一次真实导入，而 jqdata 导入过程要连聚宽 Redis
+    # （be.mmszxc.xin:61767 / 124.71.193.108:60020），连不上就卡二十秒。
+    # 2026-11-30 实测：1410 个交易日的回测被这条兜底拖到每笔交易卡一次超时。
+    _jq = sys.modules.get("jqdata")
+    if _jq is None:
         return None
+    fn = getattr(_jq, name, None)
+    return fn if callable(fn) else None
 
 
 def _bar_date_of(t):
