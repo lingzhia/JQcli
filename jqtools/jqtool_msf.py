@@ -102,7 +102,7 @@ import inspect
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -392,6 +392,16 @@ class _MsfContext:
         # 按天自动失效（读时比日期），不写清理任务；随配置一起持久化 ——
         # 模拟盘每天重启，标记丢了，被抢的腿当天会重新跑起来。
         self.detain: Dict[str, Dict[str, Any]] = {}
+        # 占用腿：**当日唯一的资金占用身份**，与「某条腿有没有持仓」是两回事。
+        # {"sid": str, "priority": int, "date": "YYYYMMDD"}
+        # 规则（2026-12-04 用户口径）：
+        #   1) 某腿买入成交后它成为占用腿，容器记下来；
+        #   2) 之后优先级更低的腿看到占用腿就直接跳过；
+        #   3) 同级腿（并行组）触发后只发自己的交易请求，**不改变占用腿**；
+        #   4) 占用腿当日清空 → 释放；跨日自动失效（占用是当日行为）。
+        # 为什么必须有它：旧判据只问「这条腿非空吗」，890 元的残余持仓会把
+        # 优先级更低的整条腿挡住两天（2021-06-09/06-10 实测），而资金明明闲置着。
+        self.occupier: Optional[Dict[str, Any]] = None
         # 本 bar 卖出回款：同一 bar 内「先卖后买」时，引擎的 available_cash
         # 未必已经反映卖出所得（2026-11-28 实测：2021-11-01 宏观调仓换出 159949
         # 后买第二个标的，available_cash 只剩 1547.80，40% 仓位被迫变成现金，
@@ -689,6 +699,9 @@ def _spec_from_state() -> Dict[str, Any]:
         # 失效标记同样必须持久化：它决定被抢的腿当天还跑不跑，
         # 重启后丢了等于把被抢的腿重新放出来。
         "detain": dict((str(sid), dict(meta or {})) for sid, meta in _ctx.detain.items()),
+        # 占用腿必须持久化：模拟盘每天重启，占用者丢了会让低优先级腿在同一个
+        # 交易日里重新进场，被高优先级腿买过的资金又被动用一次。
+        "occupier": dict(_ctx.occupier) if isinstance(_ctx.occupier, dict) else None,
     }
 
 
@@ -764,6 +777,9 @@ def _apply_spec(spec: Dict[str, Any]) -> None:
     _ctx.detain = {
         str(sid): dict(meta or {}) for sid, meta in (spec.get("detain") or {}).items()
     }
+    # 占用腿随配置一起恢复；跨日/已清空的由 _occupier() 懒校验释放
+    occ = spec.get("occupier")
+    _ctx.occupier = dict(occ) if isinstance(occ, dict) and occ.get("sid") else None
     _ctx.initialized = True
 
 
@@ -1309,10 +1325,17 @@ def msf_parallel(priority: int) -> bool:
 def msf_can_open(sid: str, day: Any = None) -> Tuple[bool, List[Dict[str, Any]]]:
     """该腿现在能不能开新仓 → ``(ok, blockers)``。
 
-    两条判定，``blockers`` 每项 ``{'sid', 'priority', 'reason'}``：
+    判据只看**占用腿**（当日唯一），不再逐腿问「你有没有持仓」，``blockers`` 每项
+    ``{'sid', 'priority', 'reason'}``：
 
-    1. 有**更高**优先级的腿占用中 → 挡住（高优先级没让路之前不许买）
-    2. 有**同级**腿占用中，且该优先级没开并行 → 挡住（同级互斥）
+    1. 占用腿优先级**更高** → 挡住（高优先级没让路之前不许买）
+    2. 占用腿**同级**且该优先级没开并行 → 挡住（同级互斥）
+
+    为什么从「遍历所有腿看谁非空」改成「只看占用腿」（2026-12-04 修）：
+    旧判据把「这条腿手上还有一点残余」当成「这条腿在占用资金」，100 股 890 元
+    （占总资产 0.97%）就能把优先级更低的整条腿挡住两天，而账户上 9 万现金闲置
+    （2021-06-09/06-10 实测）。残余不是占用 —— 占用是「谁在用这笔钱」的身份，
+    由 ``_claim_occupier`` 在成交时登记、``_occupier`` 在跨日或清空时释放。
 
     **只读**：不卖仓、不登记、不改状态。要腾资金请另调 ``msf_preempt``。
     """
@@ -1326,16 +1349,13 @@ def msf_can_open(sid: str, day: Any = None) -> Tuple[bool, List[Dict[str, Any]]]
         return False, [{"sid": sid, "priority": my_pri, "reason": "已禁用"}]
     parallel = msf_parallel(my_pri)
     blockers = []
-    for other, acc in _ctx.accounts.items():
-        if other == sid or not acc.get("enabled", True):
-            continue
-        if not _occupied_reasons(other, day):
-            continue
-        po = int(acc.get("priority", 1))
+    occ = _occupier(day)
+    if occ is not None and str(occ.get("sid")) != sid:
+        po = int(occ.get("priority", 1))
         if po > my_pri:
-            blockers.append({"sid": other, "priority": po, "reason": "更高优先级占用"})
+            blockers.append({"sid": occ["sid"], "priority": po, "reason": "更高优先级占用"})
         elif po == my_pri and not parallel:
-            blockers.append({"sid": other, "priority": po, "reason": "同级占用且未开并行"})
+            blockers.append({"sid": occ["sid"], "priority": po, "reason": "同级占用且未开并行"})
     blockers.sort(key=lambda b: (-b["priority"], b["sid"]))
     return (not blockers), blockers
 
@@ -1355,6 +1375,79 @@ def _detain_of(sid: str, day: Any = None) -> Optional[Dict[str, Any]]:
     if str(meta.get("date") or "") != day:
         return None
     return dict(meta)
+
+
+def _occupier(day: Any = None) -> Optional[Dict[str, Any]]:
+    """当前占用腿（**当日唯一**）；跨日或已清空时懒释放。
+
+    占用腿表达的是「谁在用这笔钱」这个身份，不是「谁手上还有残余」。旧判据只看
+    非空，100 股 890 元（占总资产 0.97%）就能把优先级更低的整条腿挡住两天
+    （2021-06-09/06-10 实测，资金 9 万闲置），所以这里额外要求该腿当天仍有
+    仓位 / 账本 / 待信号 —— 三者全无即视为已经释放。
+
+    为什么按天失效而不是写清理任务：与 ``_detain_of`` 同一个理由 —— 比日期只读
+    不写，进程重启也不会漏清；而占用本身是当日行为，隔天各腿重新竞选。
+    """
+    occ = _ctx.occupier
+    if not isinstance(occ, dict) or not occ:
+        return None
+    sid = str(occ.get("sid") or "")
+    if sid not in _ctx.accounts:
+        _ctx.occupier = None
+        return None
+    day = str(day) if day else _today_str()
+    if day and str(occ.get("date") or "") != day:
+        _ctx.occupier = None
+        return None
+    if not _occupied_reasons(sid, day):
+        _ctx.occupier = None
+        _log("info", f"[占用] {sid} 已清空，自动释放占用腿")
+        return None
+    return dict(occ)
+
+
+def _claim_occupier(sid: str, day: Any = None) -> None:
+    """某腿买入成交后登记为占用腿；同级并行只发请求、不夺位（2026-12-04 用户口径）。
+
+    - 没有占用者 → 本条腿占领；
+    - 自己就是占用者 → 保持；
+    - 自己优先级更高 → 接管（更低的那条已无资格）；
+    - 同级且开了并行组 → 占用腿保持不变；
+    - 自己优先级更低 → 不夺位（正常情况 ``msf_can_open`` 早已挡住）。
+    """
+    sid = str(sid)
+    acc = _acc(sid)
+    if acc is None:
+        return
+    my_pri = int(acc.get("priority", 1))
+    day = str(day) if day else _today_str()
+    cur = _occupier(day)
+    if cur is None:
+        _ctx.occupier = {"sid": sid, "priority": my_pri, "date": day}
+        _log("info", f"[占用] {sid}(pri={my_pri}) 成为占用腿")
+        _persist_spec(_spec_from_state())
+        return
+    if cur.get("sid") == sid:
+        return
+    old_pri = int(cur.get("priority", 0))
+    if my_pri > old_pri:
+        _ctx.occupier = {"sid": sid, "priority": my_pri, "date": day}
+        _log("info", f"[占用] {sid}(pri={my_pri}) 接管占用腿 "
+                     f"{cur.get('sid')}(pri={old_pri})")
+        _persist_spec(_spec_from_state())
+    elif my_pri == old_pri and msf_parallel(my_pri):
+        _log("info", f"[占用] {sid} 同级并行请求，占用腿保持 {cur.get('sid')}")
+    else:
+        _log("warn", f"[占用] {sid}(pri={my_pri}) 低于占用腿 "
+                     f"{cur.get('sid')}(pri={old_pri})，不夺位")
+
+
+def _release_occupier(sid: str) -> None:
+    """某腿清空后释放占用者身份（幂等，不主动持久化 —— 由调用方统一持久化）。"""
+    occ = _ctx.occupier
+    if isinstance(occ, dict) and str(occ.get("sid") or "") == str(sid):
+        _ctx.occupier = None
+        _log("info", f"[占用] {sid} 已清空，释放占用腿")
 
 
 def _holding_view(sid: str) -> Tuple[List[Any], List[Any], bool]:
@@ -1398,6 +1491,7 @@ def msf_ask(sid: str, day: Any = None) -> Dict[str, Any]:
     blocked_by      挡路的腿 ``[{'sid','priority','reason'}]``
     detained        被抢占的标记 ``{'by','reason','date'}``，没被抢则 ``None``
     must_close      不该执行但手里还有仓 → 策略调 ``msf_close_all(sid)`` 清掉
+    occupier        当前占用腿 ``{'sid','priority','date'}``，没有则 ``None``
 
     判序：未注册 → 已禁用 → 今日被抢占 → 有更高优先级占用 / 同级互斥。
     """
@@ -1409,7 +1503,8 @@ def msf_ask(sid: str, day: Any = None) -> Dict[str, Any]:
         return {"sid": sid, "run": False, "reason": "未注册", "priority": 0,
                 "enabled": False, "holdings": [], "real_holdings": [], "vbook": [],
                 "phantom_mode": False, "cash": _available_cash(), "total": _total_value(),
-                "usable": 0.0, "blocked_by": [], "detained": None, "must_close": False}
+                "usable": 0.0, "blocked_by": [], "detained": None, "must_close": False,
+                "occupier": None}
     priority = int(acc.get("priority", 1))
     enabled = bool(acc.get("enabled", True))
     holdings, real, phantom_mode = _holding_view(sid)
@@ -1440,6 +1535,8 @@ def msf_ask(sid: str, day: Any = None) -> Dict[str, Any]:
         "blocked_by": blockers,
         "detained": meta,
         "must_close": bool((not run) and (real or holdings)),
+        # 当前占用腿 {'sid','priority','date'}，没有则 None —— 便于策略日志与排查
+        "occupier": _occupier(day),
     }
 
 
@@ -1463,6 +1560,8 @@ def msf_close_all(sid: str, phantom: bool = True) -> List[Dict[str, Any]]:
         })
     for code in list(msf_vbook_codes(sid)):
         msf_vbook_del(sid, code)
+    # 清空后释放占用者身份（懒校验也能兜住，这里主动清一次让持久化立即一致）
+    _release_occupier(sid)
     _persist_spec(_spec_from_state())
     return rows
 
@@ -1523,6 +1622,8 @@ def msf_preempt(sid: str, context: Any = None, targets: Optional[Sequence[str]] 
             msf_vbook_del(other, code)
         if clear_reserve:
             _ctx.reserves.pop(other, None)
+        # 被抢腿已清空 → 它没资格再当占用者
+        _release_occupier(other)
         # 记失效：被抢的腿当天不再执行（它下次来问就是 run=False），
         # 不需要任何人通知它，也不需要它自己清理状态。
         day = _today_str()
@@ -1627,6 +1728,9 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
     filled = _order_filled(order)
     if filled > 0:
         _register_owner(security, sid)
+        # 成交即登记占用腿：之后更低优先级的腿看它就是「更高优先级占用」，
+        # 同级并行腿只发自己的请求、不夺位（2026-12-04 用户口径）。
+        _claim_occupier(sid)
         _log("info", f"[容器] 买入 {security} sid={sid} grant={grant:.2f} filled={filled} proceeds={proceeds:.2f}")
     else:
         _log("info", f"[买入未成交] {security} sid={sid} grant={grant:.2f}")
@@ -1848,6 +1952,7 @@ def msf_snapshot() -> Dict[str, Any]:
         "available_cash": _available_cash(),
         "used_all": sum(_used_of(s) for s in _ctx.accounts),
         "idle_pool": _idle_pool(total),
+        "occupier": _occupier(),
         "owner": dict(_ctx.owner),
         "router_mode": _ctx.router_mode,
         "version": __version__,
