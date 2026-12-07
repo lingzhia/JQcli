@@ -127,6 +127,8 @@ class HttpTransport:
                 f"/user/{uid}/",
                 follow_redirects=True,
                 _accept_kind="html",
+                # 冷启动时这步也要等 JupyterHub，默认 30 秒会把每次重试拖长
+                timeout=15,
             )
             # _send 走 follow_redirects=True 会在末尾同步 jar → cookie → _xsrf
             if self._http._xsrf:
