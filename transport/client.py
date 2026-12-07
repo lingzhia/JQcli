@@ -305,6 +305,7 @@ class ApiClient:
         *,
         headers: dict,
         skip_login_check: bool = False,
+        probe: bool = False,
         **kwargs: Any,
     ) -> httpx.Response:
         """手动跟随重定向链，在每步之间修正 JupyterHub cookie path。
@@ -326,7 +327,8 @@ class ApiClient:
         每个 attempt 失败后按 _retry_waits[attempt] 秒等待再重试。
         默认 (1.5, 3.0, 4.5) 总 9s；研究环境调用方临时切到 (5.0, 10.0, 15.0) 覆盖 30s+ 冷启动。
         """
-        max_attempts = len(self._retry_waits) + 1
+        # 探针（probe）只问「登录还有效吗」，不能重试 11 次卡住 30 秒
+        max_attempts = 1 if probe else len(self._retry_waits) + 1
         last_exc: NotAuthenticatedError | None = None
         for attempt in range(max_attempts):
             try:
@@ -338,7 +340,7 @@ class ApiClient:
                 )
             except NotAuthenticatedError as exc:
                 last_exc = exc
-                if attempt < len(self._retry_waits):
+                if not probe and attempt < len(self._retry_waits):
                     # 服务端完成 OAuth 链更新需要时间，按 self._retry_waits 序列递增等待
                     wait = self._retry_waits[attempt]
                     self._log.info(
@@ -635,14 +637,17 @@ class ApiClient:
             None  网络异常，无法判断（按冷启动处理，宁可多等也不清凭据）
         """
         try:
-            response = self._client.request(
+            # 复用 _send 的 headers/token 注入逻辑（主站 AJAX 的 token 走 URL query，
+            # 手工构造请求会漏掉，导致探针误判 401 → 白白重登一次）
+            response = self._send(
                 "GET",
                 "/default/index/researchList",
-                headers=self._headers(method="GET", accept_kind="json"),
                 follow_redirects=True,
-                timeout=10,
+                _probe=True,
             )
-        except httpx.RequestError:
+        except NotAuthenticatedError:
+            return False
+        except NetworkError:
             return None
         except Exception as e:
             self._log.warning(f"[ApiClient] 主站登录探针异常: {e}")
@@ -741,6 +746,9 @@ class ApiClient:
         # 主动 GET 登录页（如 login_with_password 拿 CSRF token）时必须 True，
         # 否则会被 _is_login_page_response 误判为"未认证响应"
         skip_login_check = kwargs.pop("_skip_login_check", False)
+        # 内部 flag：登录态探针。命中 401/403 时不刷新 cookie（否则探针→刷新→探针
+        # 会互相递归），直接把响应交回 probe_main_site 判定。
+        probe = kwargs.pop("_probe", False)
         headers = {**self._headers(method=method, accept_kind=accept_kind), **kwargs.pop("headers", {})}
         # P0 反检测：浏览器 100% 自动带 Referer，缺失即爬虫
         # 默认设为 algorithm/index/list（HAR 实测：所有 XHR 的 referer 都指向策略列表页）
@@ -787,7 +795,8 @@ class ApiClient:
                 # 手动跟重定向：JupyterHub OAuth 链会在过程中设 path=/hub/ 的 cookie，
                 # 必须每步修正后才能发下一步请求，httpx 内部跟重定向时无法插入修正逻辑
                 response = self._manual_redirect_chain(
-                    method, path, headers=headers, skip_login_check=skip_login_check, **kwargs
+                    method, path, headers=headers, skip_login_check=skip_login_check,
+                    probe=probe, **kwargs
                 )
             else:
                 try:
@@ -817,6 +826,8 @@ class ApiClient:
             # 防御：上面循环至少执行一次
             raise ApiError("请求未返回响应")
         if response.status_code in (401, 403):
+            if probe:
+                return response
             if is_research_path(path):
                 # 研究通道的 401/403 通常只是 JupyterHub 的 server 还没 spawn 完。
                 # 这里绝不能走 _try_refresh_cookie()：刷新会清 joinquant jar，
@@ -839,7 +850,7 @@ class ApiClient:
                     headers["Referer"] = f"{self.api_base}/algorithm/index/list"
                 try:
                     if follow_redirects:
-                        response = self._manual_redirect_chain(method, path, headers=headers, **kwargs)
+                        response = self._manual_redirect_chain(method, path, headers=headers, probe=probe, **kwargs)
                     else:
                         response = self._client.request(method, path, headers=headers, follow_redirects=False, **kwargs)
                 except httpx.RequestError as exc:

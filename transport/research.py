@@ -33,11 +33,12 @@ from transport.errors import (
 
 _USER_ID_RE = re.compile(r"/user/(\d+)/")
 
-# 研究环境冷启动等待表：1 次原始请求 + 3 次重试，间隔递增，累计 30 秒。
-# 为什么是「递增 + 少量」而不是「固定 2 秒 × 30 次」：
-# - JupyterHub 冷启动通常 10~40 秒完成，前几次等太密只是空转；
+# 研究环境冷启动等待表：1 次原始请求 + 3 次重试，间隔递增，累计 90 秒。
+# 为什么是「递增 + 3 次」而不是「固定 2 秒 × 30 次」：
+# - 2026-12-07 真实冷启动实测：5/10/15（30 秒）不够，server 仍在 spawn 中（403）；
+#   JupyterHub spawn 通常 30~90 秒，故取 15/30/45；
 # - 每次失败都要先判别登录态，盲目重试 30 次会反复触发诊断，日志噪音大。
-_RETRY_WAITS: tuple[float, ...] = (5.0, 10.0, 15.0)
+_RETRY_WAITS: tuple[float, ...] = (15.0, 30.0, 45.0)
 
 # 浏览器 HAR 实测：Jupyter API 请求的 Referer 指向 tree 页面，不是主站列表页
 _JUPYTER_ACCEPT = "application/json, text/javascript, */*; q=0.01"
@@ -65,7 +66,7 @@ def _jupyter_headers(client: ApiClient, uid: str) -> dict[str, str]:
 def _navigate_to_user_research(client: ApiClient, uid: str, path: str) -> None:
     """Navigate /research 触发 JupyterHub spawn 用户 server（best-effort，失败由 caller 自己 retry）。"""
     spawn_path = f"/research?target=research&url=/user/{uid}/tree/{path}"
-    client._send("GET", spawn_path, follow_redirects=True, _accept_kind="html")
+    client._send("GET", spawn_path, follow_redirects=True, _accept_kind="html", timeout=15)
 
 
 def _resolve_waits(
@@ -107,6 +108,21 @@ def _should_retry(exc: Exception, idempotent: bool) -> bool:
     return True
 
 
+def _run_navigate(navigate) -> None:
+    """执行 navigate（触发 spawn 的导航请求），失败不打断重试。
+
+    冷启动时 navigate 本身就会 302 到登录页并抛 ServiceNotReadyError——
+    它只是「踢一脚触发 spawn」的手段，真正的就绪判据是后续业务请求。
+    如果让 navigate 的异常冒泡，重试循环一次都进不去（2026-12-07 实测）。
+    """
+    if navigate is None:
+        return
+    try:
+        navigate()
+    except ServiceNotReadyError:
+        pass
+
+
 def _handle_not_ready(client: ApiClient, state: dict[str, bool]) -> None:
     """研究环境未就绪时判别原因：登录问题才重登，冷启动只等待。"""
     try:
@@ -143,6 +159,7 @@ def _retry_until_dict(
     *,
     waits: tuple[float, ...] | None = None,
     idempotent: bool = True,
+    navigate=None,
 ) -> dict[str, Any]:
     """retry fetch_fn(client) 直到返回 dict。
 
@@ -154,6 +171,10 @@ def _retry_until_dict(
     last_err: Exception | None = None
 
     for attempt in range(1, len(schedule) + 2):
+        # navigate 只在首次触发 spawn：冷启动时它自己就会走完整 OAuth 链
+        # （多步 302，单次 5~15 秒），每次重试都重走一遍纯属浪费
+        if attempt == 1:
+            _run_navigate(navigate)
         try:
             result = fetch_fn(client)
             if isinstance(result, dict):
@@ -198,6 +219,7 @@ def _retry_call(
     *,
     waits: tuple[float, ...] | None = None,
     idempotent: bool = True,
+    navigate=None,
 ) -> Any:
     """retry call_fn() 直到不抛异常（用于 DELETE 之类期望 None / 抛错即失败）。"""
     schedule = _resolve_waits(max_attempts, retry_interval, waits)
@@ -205,6 +227,8 @@ def _retry_call(
     last_err: Exception | None = None
 
     for attempt in range(1, len(schedule) + 2):
+        if attempt == 1:
+            _run_navigate(navigate)
         try:
             return call_fn()
         except Exception as e:
@@ -259,15 +283,20 @@ def list_research_files(
     retry_interval: float | None = None,
 ) -> dict[str, Any]:
     """调 Jupyter contents API 列出研究环境文件/子目录。"""
-    _navigate_to_user_research(client, uid, path)
-
     def _step(c: ApiClient) -> Any:
         url = f"/user/{uid}/api/contents/{path}".rstrip("/")
         url = f"{url}?type=directory&_={int(time.time() * 1000)}"
-        return c.get(url, follow_redirects=True, headers=_jupyter_headers(c, uid), _inject_token=False)
+        return c.get(url, follow_redirects=True, headers=_jupyter_headers(c, uid),
+                     _inject_token=False, timeout=15)
 
     payload = _retry_until_dict(
-        client, "list_research_files", _step, max_attempts, retry_interval, idempotent=True
+        client,
+        "list_research_files",
+        _step,
+        max_attempts,
+        retry_interval,
+        idempotent=True,
+        navigate=lambda: _navigate_to_user_research(client, uid, path),
     )
     return {
         "path": payload.get("path", ""),
@@ -309,7 +338,6 @@ def create_research_file(
     client: ApiClient, *, uid: str, name: str, file_type: str = "notebook"
 ) -> dict[str, Any]:
     """通过聚宽 Jupyter API 创建研究环境文件/文件夹。"""
-    _navigate_to_user_research(client, uid, "")
     body = _build_create_payload(file_type)
     type_param = _type_to_jquery(file_type)
     url = f"/user/{uid}/api/contents?type={type_param}"
@@ -320,6 +348,7 @@ def create_research_file(
         lambda c: c.post(url, json=body, headers=_jupyter_headers(c, uid)),
         # 非幂等：请求若已到业务层并创建成功，重试会多建一份文件
         idempotent=False,
+        navigate=lambda: _navigate_to_user_research(client, uid, ""),
     )
 
     created_name = payload.get("name", "")
@@ -337,7 +366,6 @@ def rename_research_file(
     client: ApiClient, *, uid: str, old_name: str, new_name: str
 ) -> dict[str, Any]:
     """通过 Jupyter PATCH 重命名研究环境文件。"""
-    _navigate_to_user_research(client, uid, "")
     if "/" in old_name:
         parent = old_name.rsplit("/", 1)[0]
         target_path = f"{parent}/{new_name}"
@@ -350,6 +378,7 @@ def rename_research_file(
         client,
         "rename_research_file",
         lambda c: c.patch(url, json=body, headers=_jupyter_headers(c, uid)),
+        navigate=lambda: _navigate_to_user_research(client, uid, ""),
     )
 
 
@@ -357,7 +386,6 @@ def trash_research_files(
     client: ApiClient, *, uid: str, names: list[str]
 ) -> dict[str, Any]:
     """通过聚宽 trash 接口将文件移入回收站（支持批量，单次请求）。"""
-    _navigate_to_user_research(client, uid, "")
     url = f"/user/{uid}/trash/"
     return _retry_until_dict(
         client,
@@ -365,6 +393,7 @@ def trash_research_files(
         lambda c: c.post(url, json=names, headers=_jupyter_headers(c, uid)),
         # 非幂等：批量移入回收站重试可能重复处理
         idempotent=False,
+        navigate=lambda: _navigate_to_user_research(client, uid, ""),
     )
 
 
@@ -372,12 +401,12 @@ def delete_research_file(
     client: ApiClient, *, uid: str, name: str
 ) -> None:
     """通过 Jupyter DELETE 永久删除研究环境文件（不可恢复）。"""
-    _navigate_to_user_research(client, uid, "")
     url = f"/user/{uid}/api/contents/{name}"
     _retry_call(
         client,
         "delete_research_file",
         lambda: client.delete(url, headers=_jupyter_headers(client, uid)),
+        navigate=lambda: _navigate_to_user_research(client, uid, ""),
     )
 
 
@@ -386,12 +415,13 @@ def download_research_file(
 ) -> dict[str, Any]:
     """通过 Jupyter GET 下载研究环境文件内容。"""
     cleaned = name.rstrip("/")
-    _navigate_to_user_research(client, uid, cleaned)
     url = f"/user/{uid}/api/contents/{cleaned}"
     payload = _retry_until_dict(
         client,
         "download_research_file",
-        lambda c: c.get(url, follow_redirects=True, headers=_jupyter_headers(c, uid), _inject_token=False),
+        lambda c: c.get(url, follow_redirects=True, headers=_jupyter_headers(c, uid),
+                        _inject_token=False, timeout=15),
+        navigate=lambda: _navigate_to_user_research(client, uid, cleaned),
     )
     if payload.get("type") == "directory":
         raise ApiError(f"'{name}' 是目录，请用 research list 查看目录内容")
@@ -409,7 +439,6 @@ def upload_research_file(
     client: ApiClient, *, uid: str, name: str, content: Any, file_type: str = "file"
 ) -> dict[str, Any]:
     """通过 Jupyter PUT 上传文件内容到研究环境（创建 / 覆盖）。"""
-    _navigate_to_user_research(client, uid, name)
     url = f"/user/{uid}/api/contents/{name}"
     if file_type == "notebook":
         body = {"type": "notebook", "content": content}
@@ -419,6 +448,7 @@ def upload_research_file(
         client,
         "upload_research_file",
         lambda c: c.put(url, json=body, headers=_jupyter_headers(c, uid)),
+        navigate=lambda: _navigate_to_user_research(client, uid, name),
     )
 
 

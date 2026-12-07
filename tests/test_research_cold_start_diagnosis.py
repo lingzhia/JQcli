@@ -271,8 +271,8 @@ class FakeResearchClient:
         return True
 
 
-def test_default_retry_schedule_is_5_10_15():
-    assert research_mod._RETRY_WAITS == (5.0, 10.0, 15.0)
+def test_default_retry_schedule_is_15_30_45():
+    assert research_mod._RETRY_WAITS == (15.0, 30.0, 45.0)
 
 
 def test_service_not_ready_retries_three_times_with_increasing_waits():
@@ -292,7 +292,7 @@ def test_service_not_ready_retries_three_times_with_increasing_waits():
             pass
 
     assert len(calls) == 4, f"1 次原始 + 3 次重试，实际 {len(calls)}"
-    assert sleeps == [5.0, 10.0, 15.0], f"等待间隔应递增，实际 {sleeps}"
+    assert sleeps == [15.0, 30.0, 45.0], f"等待间隔应递增，实际 {sleeps}"
     # 冷启动只等待，不重新登录
     assert client.refresh_auth_calls == 0
     assert client.refresh_jupyter_calls == 0
@@ -314,6 +314,32 @@ def test_login_problem_triggers_refresh_auth_once():
     assert result == {"ok": True}
     assert client.refresh_auth_calls == 1, "登录问题才重新登录"
     assert client.refresh_jupyter_calls == 0
+
+
+def test_navigate_failure_does_not_abort_retry():
+    """navigate 自身抛未就绪也必须继续重试。
+
+    回归背景（2026-12-07 真实冷启动实测）：navigate /research 是触发 spawn 的
+    动作，冷启动时它自己就会 302 到登录页并抛 ServiceNotReadyError。如果让它
+    冒泡到 list_research_files 外面，重试循环一次都进不去，修复等于没生效。
+    """
+    client = FakeResearchClient()
+    calls = []
+
+    def navigate():
+        raise ServiceNotReadyError("研究环境尚未就绪（重定向链终止于登录页）")
+
+    def fetch(_c):
+        calls.append(1)
+        if len(calls) < 3:
+            raise ServiceNotReadyError()
+        return {"ok": True}
+
+    with patch.object(research_mod.time, "sleep", return_value=None):
+        result = research_mod._retry_until_dict(client, "list", fetch, navigate=navigate)
+
+    assert result == {"ok": True}
+    assert len(calls) == 3, f"navigate 失败不应打断重试，实际 fetch 调用 {len(calls)} 次"
 
 
 def test_not_found_is_not_retried():
