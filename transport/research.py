@@ -33,12 +33,12 @@ from transport.errors import (
 
 _USER_ID_RE = re.compile(r"/user/(\d+)/")
 
-# 研究环境冷启动等待表：1 次原始请求 + 3 次重试，间隔递增，累计 90 秒。
-# 为什么是「递增 + 3 次」而不是「固定 2 秒 × 30 次」：
-# - 2026-12-07 真实冷启动实测：5/10/15（30 秒）不够，server 仍在 spawn 中（403）；
-#   JupyterHub spawn 通常 30~90 秒，故取 15/30/45；
-# - 每次失败都要先判别登录态，盲目重试 30 次会反复触发诊断，日志噪音大。
-_RETRY_WAITS: tuple[float, ...] = (15.0, 30.0, 45.0)
+# 研究环境冷启动等待表：1 次原始请求 + 3 次重试，间隔递增，累计 30 秒。
+# 依据使用经验：首次 research list 会触发 spawn 并失败，第二次在 20 秒内
+# 就能成功。所以不需要长窗口，5/10/15 足够覆盖，且失败得快、用户可立即重跑。
+# 为什么不是「固定 2 秒 × 30 次」：每次失败都要先判别登录态，盲目重试
+# 30 次会反复走诊断/OAuth 链，日志噪音大且耗时不可控。
+_RETRY_WAITS: tuple[float, ...] = (5.0, 10.0, 15.0)
 
 # 浏览器 HAR 实测：Jupyter API 请求的 Referer 指向 tree 页面，不是主站列表页
 _JUPYTER_ACCEPT = "application/json, text/javascript, */*; q=0.01"

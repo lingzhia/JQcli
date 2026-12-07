@@ -271,8 +271,8 @@ class FakeResearchClient:
         return True
 
 
-def test_default_retry_schedule_is_15_30_45():
-    assert research_mod._RETRY_WAITS == (15.0, 30.0, 45.0)
+def test_default_retry_schedule_is_5_10_15():
+    assert research_mod._RETRY_WAITS == (5.0, 10.0, 15.0)
 
 
 def test_service_not_ready_retries_three_times_with_increasing_waits():
@@ -292,7 +292,7 @@ def test_service_not_ready_retries_three_times_with_increasing_waits():
             pass
 
     assert len(calls) == 4, f"1 次原始 + 3 次重试，实际 {len(calls)}"
-    assert sleeps == [15.0, 30.0, 45.0], f"等待间隔应递增，实际 {sleeps}"
+    assert sleeps == [5.0, 10.0, 15.0], f"等待间隔应递增，实际 {sleeps}"
     # 冷启动只等待，不重新登录
     assert client.refresh_auth_calls == 0
     assert client.refresh_jupyter_calls == 0
