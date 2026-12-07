@@ -27,7 +27,7 @@ from api.models import (
     dict_to_daily_holding,
 )
 from transport.client import ApiClient
-from transport.errors import ApiError, NetworkError
+from transport.errors import ApiError, JqcliError, NetworkError
 from transport.strategy import (
     list_strategies as http_list_strategies,
     get_strategy as http_get_strategy,
@@ -134,6 +134,12 @@ class HttpTransport:
                 return True
             self._log.warning("[HttpTransport] _xsrf 获取失败（jar 中未找到 _xsrf）")
             return False
+        except JqcliError as e:
+            # 研究环境冷启动（ServiceNotReadyError）或网络异常必须上抛：
+            # 研究层要据此判别「登录问题 vs server 未就绪」。吞成 False 会让
+            # 后续请求带着空 _xsrf 继续发，403 后又走进别的重试路径。
+            self._log.warning(f"[HttpTransport] _xsrf 获取时服务未就绪: {e}")
+            raise
         except Exception as e:
             self._log.warning(f"[HttpTransport] _xsrf 获取异常: {e}")
             return False

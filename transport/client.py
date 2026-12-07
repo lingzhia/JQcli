@@ -9,7 +9,13 @@ from typing import Any, Callable
 
 import httpx
 
-from transport.errors import ApiError, NetworkError, NotAuthenticatedError, NotFoundError
+from transport.errors import (
+    ApiError,
+    NetworkError,
+    NotAuthenticatedError,
+    NotFoundError,
+    ServiceNotReadyError,
+)
 
 
 # 真实浏览器 User-Agent 列表（Chrome 148+，与 Playwright Manager 保持一致）
@@ -37,6 +43,52 @@ _ACCEPT_ENCODING_BY_UA: dict[str, str] = {
 
 _XSRF_RE = re.compile(r"(?:^|;\s*)_xsrf=([^;]+)")
 _UA_VERSION_RE = re.compile(r"(?:Chrome|Edg)/(\d+)")
+
+# 研究环境通道：JupyterHub 单用户 server 的路径。
+# 这些路径上的 401/403、跳登录页、200+HTML 都可能只是 server 还没 spawn 完，
+# 不能当作登录失效去清 cookie 重登（见 ServiceNotReadyError 文档）。
+_RESEARCH_PATH_RE = re.compile(r"^(?:/user/\d+(?:/|$)|/hub(?:/|$)|/research(?:[/?]|$))")
+
+# JupyterHub 写入的凭证 cookie：jupyter-hub-token 与 user-<uid>。
+# 刷新主站 cookie 时必须原样保留，否则 OAuth 链会重新走一遍甚至彻底失联。
+_JUPYTER_COOKIE_RE = re.compile(r"^(?:jupyter-hub-token|user-\d+)$")
+
+
+def is_jupyter_cookie_name(name: str) -> bool:
+    """判断 cookie 名是否属于 JupyterHub 凭证（主站刷新时不得清除）。"""
+    return bool(_JUPYTER_COOKIE_RE.match(str(name or "")))
+
+
+def is_research_path(path: str) -> bool:
+    """判断请求路径是否走研究环境（JupyterHub）通道。
+
+    同时接受相对路径（/user/1/...）与完整 URL（https://www.joinquant.com/user/1/...）。
+    """
+    raw = str(path or "")
+    if "://" in raw:
+        raw = re.sub(r"^https?://[^/]+", "", raw) or "/"
+    return bool(_RESEARCH_PATH_RE.match(raw))
+
+
+def merge_persisted_cookies(
+    new_cookies: list[dict], existing_cookies: list[dict]
+) -> list[dict]:
+    """把新登录拿到的 cookie 与磁盘旧记录合并，保留 Jupyter 凭证。
+
+    _do_http_login 是主站重新登录，只会拿到主站 cookie；磁盘上的
+    jupyter-hub-token / user-<uid> 是研究环境的凭证，必须保留，
+    否则每次重登都把研究环境打成未登录。
+    """
+    kept = [
+        c
+        for c in (existing_cookies or [])
+        if is_jupyter_cookie_name(str(c.get("name", "")))
+    ]
+    new_names = {str(c.get("name", "")) for c in (new_cookies or [])}
+    merged = list(new_cookies or [])
+    merged.extend(c for c in kept if str(c.get("name", "")) not in new_names)
+    return merged
+
 
 def _pick_session_ua() -> str:
     """根据本地平台挑选匹配的 UA 列表，并随机选一个
@@ -335,6 +387,12 @@ class ApiClient:
 
             if response.status_code not in (301, 302, 303, 307, 308):
                 if not skip_login_check and self._is_login_page_response(response, current_url):
+                    if is_research_path(path) or is_research_path(current_url):
+                        # OAuth 链终点是登录页 = JupyterHub 的 server 没起来，
+                        # 不是主站凭证失效，交给 research 层等待重试
+                        raise ServiceNotReadyError(
+                            "研究环境尚未就绪（重定向链终止于登录页），等待 server 启动"
+                        )
                     raise NotAuthenticatedError(
                         "登录已过期或凭据无效，请先执行 jqcli auth login 刷新 cookie"
                     )
@@ -361,6 +419,10 @@ class ApiClient:
             loc = response.headers.get("Location", "")
             if not loc:
                 if not skip_login_check and self._is_login_page_response(response, current_url):
+                    if is_research_path(path) or is_research_path(current_url):
+                        raise ServiceNotReadyError(
+                            "研究环境尚未就绪（重定向链终止于登录页），等待 server 启动"
+                        )
                     raise NotAuthenticatedError(
                         "登录已过期或凭据无效，请先执行 jqcli auth login 刷新 cookie"
                     )
@@ -533,22 +595,130 @@ class ApiClient:
         return False
 
     def _reset_joinquant_jar(self) -> None:
-        """清空 jar 中 joinquant 相关域的旧 cookie（用于 cookie 刷新后重建）。"""
+        """清空 jar 中 joinquant 相关的主站旧 cookie（用于 cookie 刷新后重建）。
+
+        JupyterHub 凭证（jupyter-hub-token / user-<uid>）必须原样保留：
+        主站重新登录只能换主站 cookie，拿不到也不该动 Jupyter 凭证。
+        旧实现无差别清空所有 joinquant 域 cookie，导致每次重登都把研究环境
+        的 token 删掉，OAuth 链要重走一遍甚至彻底不可用。
+        """
         try:
             jar = self._client.cookies.jar
-            # 收集需要保留的 cookie（非 joinquant 域）
+            # 收集需要保留的 cookie（非 joinquant 域，或 joinquant 域上的 Jupyter 凭证）
             keep: list = []
             for c in list(jar):
                 domain = c.domain or ""
-                if "joinquant" in domain:
+                if "joinquant" in domain and not is_jupyter_cookie_name(c.name):
                     continue
                 keep.append(c)
-            # 清空 jar，重新加入非 joinquant 域的 cookie
+            # 清空 jar，重新加入需要保留的 cookie
+            # 注意：CookieJar 没有 append()，必须用 set_cookie()；
+            # 旧代码的 append 一直是 AttributeError，被 except 吞掉后
+            # 实际效果等于「无条件清空所有 joinquant cookie」。
             jar.clear()
             for c in keep:
-                jar.append(c)
+                jar.set_cookie(c)
         except Exception as e:
             self._log.warning(f"清空 joinquant jar 失败: {e}")
+
+    # ------------------------------------------------------------ 研究环境诊断
+
+    def probe_main_site(self) -> bool | None:
+        """探测主站登录态是否仍然有效（用于区分登录问题 vs 研究环境冷启动）。
+
+        直接走 httpx，不经过 _send()：_send() 的 401/403 分支会触发 cookie
+        刷新，探针一旦也刷新就会形成「探针 → 刷新 → 探针」的递归。
+
+        Returns:
+            True  主站有效（登录没问题，研究环境失败属于冷启动）
+            False 主站登录已失效（需要重新登录）
+            None  网络异常，无法判断（按冷启动处理，宁可多等也不清凭据）
+        """
+        try:
+            response = self._client.request(
+                "GET",
+                "/default/index/researchList",
+                headers=self._headers(method="GET", accept_kind="json"),
+                follow_redirects=True,
+                timeout=10,
+            )
+        except httpx.RequestError:
+            return None
+        except Exception as e:
+            self._log.warning(f"[ApiClient] 主站登录探针异常: {e}")
+            return None
+
+        if response.status_code in (401, 403):
+            return False
+        url_path = str(getattr(response.url, "path", "") or "")
+        if self._is_login_page_response(response, url_path):
+            return False
+        if response.status_code != 200:
+            return None
+        try:
+            data = response.json()
+        except ValueError:
+            return False
+        if self._is_cookie_expired_response(data):
+            return False
+        return True
+
+    def has_jupyter_credentials(self) -> bool:
+        """jar 中是否已有未过期的 JupyterHub 凭证。"""
+        now = time.time()
+        for c in self._client.cookies.jar:
+            if not is_jupyter_cookie_name(c.name):
+                continue
+            expires = getattr(c, "expires", None)
+            if expires is None or expires > now:
+                return True
+        return False
+
+    def refresh_auth(self) -> bool:
+        """重新登录主站并刷新主站 cookie（保留 Jupyter 凭证）。
+
+        只有诊断出「登录问题」时才应调用；研究环境冷启动时绝不能走这里。
+        """
+        return self._try_refresh_cookie()
+
+    def refresh_jupyter_auth(self) -> bool:
+        """走一次 OAuth 链重新获取 JupyterHub 凭证（主站 cookie 不动）。"""
+        try:
+            self._send(
+                "GET",
+                "/hub/home",
+                follow_redirects=True,
+                _skip_login_check=True,
+                _accept_kind="html",
+            )
+        except Exception as e:
+            self._log.warning(f"[ApiClient] Jupyter 凭证刷新失败: {e}")
+            return False
+        self._fix_jupyter_cookie_path()
+        self.cookie = self._jar_to_cookie_str()
+        self._xsrf = self._extract_xsrf(self.cookie)
+        self._maybe_notify_cookie_change()
+        return self.has_jupyter_credentials()
+
+    def diagnose_research_failure(self) -> str:
+        """研究请求失败后判别原因，返回 "login" / "jupyter" / "cold_start"。
+
+        - login      : 主站登录已失效，需要重新登录
+        - jupyter    : 主站正常但 Jupyter 凭证缺失/过期，需要走一次 OAuth 链
+        - cold_start : 两者都正常，只是 server 没 spawn 完，等待即可
+        """
+        main_ok = self.probe_main_site()
+        if main_ok is False:
+            self._log.info("[ApiClient] 研究请求失败诊断：主站登录已失效 → 需要重新登录")
+            return "login"
+        if main_ok is None:
+            self._log.info("[ApiClient] 研究请求失败诊断：主站探针网络异常 → 按冷启动等待")
+            return "cold_start"
+        if not self.has_jupyter_credentials():
+            self._log.info("[ApiClient] 研究请求失败诊断：缺 Jupyter 凭证 → 走一次 OAuth 链")
+            return "jupyter"
+        self._log.info("[ApiClient] 研究请求失败诊断：主站与 Jupyter 凭证均有效 → 冷启动等待")
+        return "cold_start"
 
     def _send(self, method: str, path: str, *, follow_redirects: bool = False, **kwargs: Any) -> httpx.Response:
         # probe 对照（designs/11-browser-as-spec.md）：记录"要发的请求"，不关心响应。
@@ -627,19 +797,33 @@ class ApiClient:
                     raise NetworkError() from exc
             self._last_send_time = time.monotonic()
             # 服务器冷启动：等待后重试整个请求
-            if response.status_code in (502, 503, 504) and attempt < len(self._retry_waits):
-                wait = self._retry_waits[attempt]
-                self._log.info(
-                    f"[ApiClient] HTTP {response.status_code}（attempt={attempt + 1}/{len(self._retry_waits) + 1}，"
-                    f"疑似服务器冷启动），等待 {wait:.1f}s 后重试"
-                )
-                time.sleep(wait)
-                continue
+            if response.status_code in (502, 503, 504):
+                if is_research_path(path):
+                    # 研究环境的 5xx 由 research 层统一等待重试，
+                    # 避免内外两层预算叠加成 30s × 30 次
+                    raise ServiceNotReadyError(
+                        f"研究环境服务未就绪（HTTP {response.status_code}），等待 server 启动"
+                    )
+                if attempt < len(self._retry_waits):
+                    wait = self._retry_waits[attempt]
+                    self._log.info(
+                        f"[ApiClient] HTTP {response.status_code}（attempt={attempt + 1}/{len(self._retry_waits) + 1}，"
+                        f"疑似服务器冷启动），等待 {wait:.1f}s 后重试"
+                    )
+                    time.sleep(wait)
+                    continue
             break
         if response is None:
             # 防御：上面循环至少执行一次
             raise ApiError("请求未返回响应")
         if response.status_code in (401, 403):
+            if is_research_path(path):
+                # 研究通道的 401/403 通常只是 JupyterHub 的 server 还没 spawn 完。
+                # 这里绝不能走 _try_refresh_cookie()：刷新会清 joinquant jar，
+                # 顺手把 jupyter-hub-token / user-<uid> 删掉，越刷新越不可用。
+                raise ServiceNotReadyError(
+                    f"研究环境尚未就绪（HTTP {response.status_code}），等待 server 启动"
+                )
             # 诊断日志：哪个请求触发 auth refresh
             # 用于诊断"为何 HTTP 登录被反复触发"这类问题
             jar_names = sorted({c.name for c in self._client.cookies.jar})
@@ -705,6 +889,14 @@ class ApiClient:
                 data = response.json()
             except ValueError as exc:
                 from_url = str(getattr(response.url, "path", "") or "")
+                if is_research_path(path) or is_research_path(from_url):
+                    # 研究通道拿到 HTML（登录页 / loading 页）都只说明 JupyterHub
+                    # 的 server 还没就绪。交给 research 层统一等待重试，
+                    # 不在这里刷新 cookie（刷新会删掉 Jupyter 凭证）。
+                    raise ServiceNotReadyError(
+                        f"研究环境返回了非 JSON 响应（status={response.status_code}，"
+                        f"path={from_url or path}），等待 server 启动"
+                    ) from exc
                 # 登录页：刷 cookie 后重试一次（保留原行为）
                 if self._is_login_page_response(response, from_url):
                     if self._try_refresh_cookie():

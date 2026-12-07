@@ -40,7 +40,7 @@ from api.models import (
 )
 from api.transport.dispatcher import TransportDispatcher, Mode
 from api.decorators import dispatch_op
-from transport.client import ApiClient
+from transport.client import ApiClient, merge_persisted_cookies
 
 
 class JQClient:
@@ -462,20 +462,31 @@ class JQClient:
             )
 
         new_cookies = result.data["cookies"]
-        # 保存 cookies 到文件
-        # 注意：_do_http_login 是全新登录，旧 cookie 已失效，直接覆盖不合并。
-        # JupyterHub cookie 的保留由 save_cookies(browser) 和 on_cookie_change(OAuth jar sync) 负责。
+        # 保存 cookies 到文件。
+        # 注意：_do_http_login 是主站重新登录，只会拿到主站 cookie；
+        # 磁盘上的 JupyterHub 凭证（jupyter-hub-token / user-<uid>）必须保留，
+        # 否则每次重登都把研究环境打成未登录（冷启动时会被反复触发）。
+        existing: list = []
+        try:
+            with open(self.cookies_file, "r") as f:
+                existing = json.load(f) or []
+        except (FileNotFoundError, ValueError, OSError):
+            existing = []
+        merged_cookies = merge_persisted_cookies(new_cookies, existing)
         os.makedirs(os.path.dirname(self.cookies_file), exist_ok=True)
         with open(self.cookies_file, "w") as f:
-            json.dump(new_cookies, f, indent=2)
+            json.dump(merged_cookies, f, indent=2)
 
-        # 转换为 cookie 字符串
+        # 转换为 cookie 字符串（含保留下来的 Jupyter 凭证，供 jar 重建用）
         cookie_str = "; ".join(
             f"{c['name']}={c['value']}"
-            for c in new_cookies
+            for c in merged_cookies
             if c.get("name") and c.get("value")
         )
-        self._log.info(f"[JQClient] HTTP 登录成功，{len(new_cookies)} 个 cookies 已保存")
+        self._log.info(
+            f"[JQClient] HTTP 登录成功，{len(new_cookies)} 个 cookies 已保存"
+            f"（保留 {len(merged_cookies) - len(new_cookies)} 个 Jupyter 凭证）"
+        )
 
         # 不更新登录态缓存：HTTP 验证成功不等于浏览器有 cookie（CDP 模式复用 Chrome 会话 cookie
         # 会随浏览器重启失效，让 CDP 流程在 score 时实际验证更可靠）。state.json 仅记录

@@ -21,6 +21,7 @@ from transport.errors import (
     JqcliError,
     NetworkError,
     NotAuthenticatedError,
+    ServiceNotReadyError,
 )
 from httpx import Response
 
@@ -80,7 +81,12 @@ def _make_response(status_code: int, url_path: str = "/", body: bytes = b"", hea
 
 
 def test_manual_redirect_chain_detects_login_page():
-    """走到聚宽登录页（200 HTML）→ 抛 NotAuthenticatedError，不再返回 HTML 给上层。"""
+    """研究通道走到登录页（200 HTML）→ 抛 ServiceNotReadyError。
+
+    2026-12-07 行为变更：研究通道（/user/<uid>/、/hub/）的登录页只代表
+    JupyterHub server 没 spawn 完，不是主站凭证失效，交回 research 层等待重试。
+    主站路径走到登录页仍抛 NotAuthenticatedError（见 test_main_site_* 用例）。
+    """
     # 模拟：302 -> /hub/api/oauth2/authorize -> 302 -> /hub/login -> 302 -> /user/login/index -> 200 HTML 登录页
     login_body = b'<!doctype html><html><head><title>\xe7\x94\xa8\xe6\x88\xb7\xe7\x99\xbb\xe5\xbd\x95 - JoinQuant</title></head></html>'
     responses = [
@@ -91,11 +97,23 @@ def test_manual_redirect_chain_detects_login_page():
         _make_response(200, url_path="/user/login/index", body=login_body, headers={"Content-Type": "text/html"}),
     ]
     client = _make_client_with_redirects(responses)
-    with pytest.raises(NotAuthenticatedError) as exc_info:
+    with pytest.raises(ServiceNotReadyError) as exc_info:
         client._manual_redirect_chain("GET", "/user/10000000000/api/contents", headers={})
     msg = str(exc_info.value)
-    assert any(kw in msg.lower() for kw in ("登录", "auth", "cookie")), \
-        f"错误消息应提示登录相关，实际: {msg!r}"
+    assert any(kw in msg for kw in ("就绪", "启动", "登录")), \
+        f"错误消息应提示环境未就绪，实际: {msg!r}"
+
+
+def test_manual_redirect_chain_main_site_still_raises_not_authenticated():
+    """主站路径走到登录页仍抛 NotAuthenticatedError（行为不变）。"""
+    login_body = b'<!doctype html><html><head><title>\xe7\x94\xa8\xe6\x88\xb7\xe7\x99\xbb\xe5\xbd\x95 - JoinQuant</title></head></html>'
+    responses = [
+        _make_response(302, headers={"Location": "/user/login/index?from=1"}),
+        _make_response(200, url_path="/user/login/index", body=login_body, headers={"Content-Type": "text/html"}),
+    ]
+    client = _make_client_with_redirects(responses)
+    with pytest.raises(NotAuthenticatedError):
+        client._manual_redirect_chain("GET", "/algorithm/index/list", headers={})
 
 
 def test_manual_redirect_chain_passes_through_real_response():
@@ -306,7 +324,7 @@ def test_send_retries_on_503_cold_start():
         call_count["n"] += 1
         return _make_response(
             503 if call_count["n"] <= 2 else 200,
-            url_path="/user/10000000000/api/contents",
+            url_path="/default/index/researchList",
             body=b'{"content": []}',
             headers={"Content-Type": "application/json"},
         )
@@ -318,7 +336,7 @@ def test_send_retries_on_503_cold_start():
     sleeps: list[float] = []
     _time.sleep = lambda s: sleeps.append(s)
     try:
-        response = client._send("GET", "/user/10000000000/api/contents", follow_redirects=True)
+        response = client._send("GET", "/default/index/researchList", follow_redirects=True)
     finally:
         _time.sleep = orig_sleep
 
@@ -326,6 +344,32 @@ def test_send_retries_on_503_cold_start():
     assert call_count["n"] == 3, f"应调用 3 次（前 2 次 503 + 第 3 次 200），实际: {call_count['n']}"
     # 默认 (3.0,) * 10：第 1 次 503 后等 3s，第 2 次 503 后等 3s，第 3 次 200 不等
     assert sleeps == [3.0, 3.0], f"sleep 序列错误: {sleeps}"
+
+
+def test_research_503_raises_service_not_ready_without_inner_retry():
+    """研究通道的 503 直接交回 research 层，不在 _send 内层耗预算。"""
+    client = ApiClient("https://www.joinquant.com", cookie="")
+    client._cookie_refresher = None
+    call_count = {"n": 0}
+
+    def fake_run(method, path, *, headers, **kwargs):
+        call_count["n"] += 1
+        return _make_response(503, url_path="/user/10000000000/api/contents", body=b"", headers={})
+
+    client._run_redirect_chain = fake_run
+
+    import time as _time
+    orig_sleep = _time.sleep
+    sleeps: list[float] = []
+    _time.sleep = lambda s: sleeps.append(s)
+    try:
+        with pytest.raises(ServiceNotReadyError):
+            client._send("GET", "/user/10000000000/api/contents", follow_redirects=True)
+    finally:
+        _time.sleep = orig_sleep
+
+    assert call_count["n"] == 1, f"内层不应重试，实际 {call_count['n']} 次"
+    assert sleeps == [], f"内层不应 sleep，实际: {sleeps}"
 
 
 def test_send_gives_up_on_503_after_max_retries():

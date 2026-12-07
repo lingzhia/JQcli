@@ -35,9 +35,14 @@ def make_mock_client(*, get_returns=None, post_returns=None, patch_returns=None,
 
 
 def test_create_research_file_retries_until_success():
-    """create 文件时 POST 和 PATCH 各自 retry：失败 → 失败 → 成功。"""
+    """create 文件时 POST 和 PATCH 各自 retry：未就绪 → 成功。
+
+    注意：POST 创建是非幂等操作，只有 ServiceNotReadyError（请求确定没到
+    业务层）才重试；HTTP 503 / 网络异常重试可能重复建文件（见下一个用例）。
+    """
+    from transport.errors import ServiceNotReadyError
     client = make_mock_client(post_returns=[
-        Exception("HTTP 503"),                  # POST 第 1 次失败
+        ServiceNotReadyError("研究环境尚未就绪"),  # POST 第 1 次：server 没起来
         {"name": "untitled1", "path": "untitled1"},  # POST 第 2 次成功
     ])
     # create_research_file 内部通过 rename_research_file 调用 patch，需要独立 side_effect
@@ -66,8 +71,9 @@ def test_rename_research_file_retries_on_failure():
 
 
 def test_trash_research_files_retries_on_failure():
+    from transport.errors import ServiceNotReadyError
     client = make_mock_client(post_returns=[
-        Exception("HTTP 503"),
+        ServiceNotReadyError("研究环境尚未就绪"),
         {"status": 200, "message": "ok"},
     ])
     from transport.research import trash_research_files
@@ -112,3 +118,36 @@ def test_upload_research_file_retries_on_failure():
         upload_research_file(client=client, uid="12345", name="foo.log", content="data")
     assert client._send.call_count >= 1
     assert client.put.call_count == 2
+
+
+def test_create_research_file_does_not_retry_on_503():
+    """POST 创建遇到 503 不重试：请求可能已到业务层，重试会多建一份文件。"""
+    from transport.research import create_research_file
+
+    client = make_mock_client(post_returns=[
+        Exception("HTTP 503"),
+        {"name": "untitled1", "path": "untitled1"},
+    ])
+    with patch("time.sleep"):
+        try:
+            create_research_file(client=client, uid="12345", name="myname", file_type="notebook")
+            raise AssertionError("应抛异常")
+        except Exception:
+            pass
+    assert client.post.call_count == 1, f"非幂等 POST 不得重试，实际 {client.post.call_count} 次"
+
+
+def test_trash_research_files_does_not_retry_on_503():
+    from transport.research import trash_research_files
+
+    client = make_mock_client(post_returns=[
+        Exception("HTTP 503"),
+        {"status": 200, "message": "ok"},
+    ])
+    with patch("time.sleep"):
+        try:
+            trash_research_files(client=client, uid="12345", names=["foo.log"])
+            raise AssertionError("应抛异常")
+        except Exception:
+            pass
+    assert client.post.call_count == 1, f"非幂等 POST 不得重试，实际 {client.post.call_count} 次"

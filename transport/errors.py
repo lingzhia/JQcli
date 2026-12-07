@@ -20,6 +20,19 @@ class NotAuthenticatedError(JqcliError):
         super().__init__(message=message, code="not_authenticated", exit_code=1)
 
 
+class ServiceNotReadyError(JqcliError):
+    """研究环境（JupyterHub 单用户 server）尚未就绪，不是登录失效。
+
+    冷启动期间 contents API 会返回 401/403、302→登录页、200+登录页 HTML
+    或 200+loading HTML。这些信号都不代表凭证有问题，只代表 server 还没
+    spawn 完。调用方（transport/research.py）负责等待重试，绝不能在收到
+    本错误时清 cookie 或重新登录。
+    """
+
+    def __init__(self, message: str = "研究环境尚未就绪"):
+        super().__init__(message=message, code="service_not_ready", exit_code=4)
+
+
 class NotFoundError(JqcliError):
     def __init__(self, message: str, details: dict[str, Any] | None = None):
         super().__init__(message=message, code="not_found", exit_code=2, details=details or {})

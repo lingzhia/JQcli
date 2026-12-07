@@ -22,9 +22,22 @@ import time
 from typing import Any
 
 from transport.client import ApiClient
-from transport.errors import ApiError
+from transport.errors import (
+    ApiError,
+    NetworkError,
+    NotAuthenticatedError,
+    NotFoundError,
+    ServiceNotReadyError,
+    UsageError,
+)
 
 _USER_ID_RE = re.compile(r"/user/(\d+)/")
+
+# 研究环境冷启动等待表：1 次原始请求 + 3 次重试，间隔递增，累计 30 秒。
+# 为什么是「递增 + 少量」而不是「固定 2 秒 × 30 次」：
+# - JupyterHub 冷启动通常 10~40 秒完成，前几次等太密只是空转；
+# - 每次失败都要先判别登录态，盲目重试 30 次会反复触发诊断，日志噪音大。
+_RETRY_WAITS: tuple[float, ...] = (5.0, 10.0, 15.0)
 
 # 浏览器 HAR 实测：Jupyter API 请求的 Referer 指向 tree 页面，不是主站列表页
 _JUPYTER_ACCEPT = "application/json, text/javascript, */*; q=0.01"
@@ -55,16 +68,92 @@ def _navigate_to_user_research(client: ApiClient, uid: str, path: str) -> None:
     client._send("GET", spawn_path, follow_redirects=True, _accept_kind="html")
 
 
+def _resolve_waits(
+    max_attempts: int | None,
+    retry_interval: float | None,
+    waits: tuple[float, ...] | None,
+) -> tuple[float, ...]:
+    """决定重试等待表。
+
+    - 显式 waits：直接用；
+    - 显式 max_attempts / retry_interval：保留旧语义（固定间隔，总尝试次数）；
+    - 都不传：默认 _RETRY_WAITS = 5/10/15 秒。
+    """
+    if waits is not None:
+        return tuple(waits)
+    if max_attempts is not None or retry_interval is not None:
+        attempts = max(1, int(max_attempts if max_attempts is not None else 30))
+        return (float(retry_interval if retry_interval is not None else 2.0),) * (attempts - 1)
+    return _RETRY_WAITS
+
+
+def _should_retry(exc: Exception, idempotent: bool) -> bool:
+    """判断异常是否值得重试。
+
+    - 确定性结果（404 / 用法错误 / 重登后仍未认证）立即失败；
+    - ServiceNotReadyError 说明请求没到业务层，无论幂等与否都可重试；
+    - 非幂等写操作（POST 创建、批量 trash）遇到其它异常不重试，
+      避免「请求其实已成功、重试又创建一份」。
+    """
+    if isinstance(exc, (NotFoundError, UsageError, NotAuthenticatedError)):
+        return False
+    if isinstance(exc, ServiceNotReadyError):
+        return True
+    if not idempotent:
+        return False
+    if isinstance(exc, (ApiError, NetworkError)):
+        return True
+    # 兼容旧行为：幂等读操作遇到未知异常也重试
+    return True
+
+
+def _handle_not_ready(client: ApiClient, state: dict[str, bool]) -> None:
+    """研究环境未就绪时判别原因：登录问题才重登，冷启动只等待。"""
+    try:
+        diagnosis = client.diagnose_research_failure()
+    except Exception as e:  # 诊断本身失败不影响重试，按冷启动处理
+        try:
+            client._log.warning(f"[research] 诊断研究环境失败原因时异常: {e}")
+        except Exception:
+            pass
+        return
+
+    if diagnosis == "login" and not state["login_refreshed"]:
+        state["login_refreshed"] = True
+        try:
+            client._log.info("[research] 主站登录已失效，重新登录一次（保留 Jupyter 凭证）")
+        except Exception:
+            pass
+        client.refresh_auth()
+    elif diagnosis == "jupyter" and not state["jupyter_refreshed"]:
+        state["jupyter_refreshed"] = True
+        try:
+            client._log.info("[research] Jupyter 凭证缺失，走一次 OAuth 链刷新")
+        except Exception:
+            pass
+        client.refresh_jupyter_auth()
+
+
 def _retry_until_dict(
     client: ApiClient,
     method_name: str,
     fetch_fn,
-    max_attempts: int = 30,
-    retry_interval: float = 2.0,
+    max_attempts: int | None = None,
+    retry_interval: float | None = None,
+    *,
+    waits: tuple[float, ...] | None = None,
+    idempotent: bool = True,
 ) -> dict[str, Any]:
-    """retry fetch_fn(client) 直到返回 dict。失败 / 非 dict 都 sleep 后重试。"""
+    """retry fetch_fn(client) 直到返回 dict。
+
+    研究环境冷启动时 fetch 会抛 ServiceNotReadyError；此时先判别是登录问题
+    还是 server 没起来，只有登录问题才重登，冷启动只等待。默认等待 5/10/15 秒。
+    """
+    schedule = _resolve_waits(max_attempts, retry_interval, waits)
+    state = {"login_refreshed": False, "jupyter_refreshed": False}
     last_err: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
+
+    for attempt in range(1, len(schedule) + 2):
         try:
             result = fetch_fn(client)
             if isinstance(result, dict):
@@ -72,10 +161,31 @@ def _retry_until_dict(
             last_err = ApiError(f"{method_name} 返回非 dict")
         except Exception as e:
             last_err = e
-        if attempt < max_attempts:
-            time.sleep(retry_interval)
+            if not _should_retry(e, idempotent):
+                raise
+            if isinstance(e, ServiceNotReadyError):
+                _handle_not_ready(client, state)
+
+        if attempt >= len(schedule) + 1:
+            break
+        wait = schedule[attempt - 1]
+        try:
+            client._log.info(
+                f"[research] 研究环境启动中（{method_name}），"
+                f"第 {attempt}/{len(schedule)} 次重试，等待 {wait:.0f} 秒"
+            )
+        except Exception:
+            pass
+        time.sleep(wait)
+
+    if isinstance(last_err, ServiceNotReadyError):
+        raise ServiceNotReadyError(
+            f"{method_name} 等研究环境就绪超时（已重试 {len(schedule)} 次，"
+            f"累计等待 {sum(schedule):.0f} 秒）: {last_err}"
+        )
     raise ApiError(
-        f"{method_name} 等 JupyterHub 服务可用超时（{max_attempts} 次 × {retry_interval}s）: {last_err}"
+        f"{method_name} 等 JupyterHub 服务可用超时（重试 {len(schedule)} 次，"
+        f"累计等待 {sum(schedule):.0f} 秒）: {last_err}"
     )
 
 
@@ -83,20 +193,46 @@ def _retry_call(
     client: ApiClient,
     method_name: str,
     call_fn,
-    max_attempts: int = 30,
-    retry_interval: float = 2.0,
+    max_attempts: int | None = None,
+    retry_interval: float | None = None,
+    *,
+    waits: tuple[float, ...] | None = None,
+    idempotent: bool = True,
 ) -> Any:
     """retry call_fn() 直到不抛异常（用于 DELETE 之类期望 None / 抛错即失败）。"""
+    schedule = _resolve_waits(max_attempts, retry_interval, waits)
+    state = {"login_refreshed": False, "jupyter_refreshed": False}
     last_err: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
+
+    for attempt in range(1, len(schedule) + 2):
         try:
             return call_fn()
         except Exception as e:
             last_err = e
-            if attempt < max_attempts:
-                time.sleep(retry_interval)
+            if not _should_retry(e, idempotent):
+                raise
+            if isinstance(e, ServiceNotReadyError):
+                _handle_not_ready(client, state)
+            if attempt >= len(schedule) + 1:
+                break
+            wait = schedule[attempt - 1]
+            try:
+                client._log.info(
+                    f"[research] 研究环境启动中（{method_name}），"
+                    f"第 {attempt}/{len(schedule)} 次重试，等待 {wait:.0f} 秒"
+                )
+            except Exception:
+                pass
+            time.sleep(wait)
+
+    if isinstance(last_err, ServiceNotReadyError):
+        raise ServiceNotReadyError(
+            f"{method_name} 等研究环境就绪超时（已重试 {len(schedule)} 次，"
+            f"累计等待 {sum(schedule):.0f} 秒）: {last_err}"
+        )
     raise ApiError(
-        f"{method_name} 等 JupyterHub 服务可用超时（{max_attempts} 次 × {retry_interval}s）: {last_err}"
+        f"{method_name} 等 JupyterHub 服务可用超时（重试 {len(schedule)} 次，"
+        f"累计等待 {sum(schedule):.0f} 秒）: {last_err}"
     )
 
 
@@ -119,8 +255,8 @@ def list_research_files(
     *,
     uid: str,
     path: str = "",
-    max_attempts: int = 30,
-    retry_interval: float = 2.0,
+    max_attempts: int | None = None,
+    retry_interval: float | None = None,
 ) -> dict[str, Any]:
     """调 Jupyter contents API 列出研究环境文件/子目录。"""
     _navigate_to_user_research(client, uid, path)
@@ -130,7 +266,9 @@ def list_research_files(
         url = f"{url}?type=directory&_={int(time.time() * 1000)}"
         return c.get(url, follow_redirects=True, headers=_jupyter_headers(c, uid), _inject_token=False)
 
-    payload = _retry_until_dict(client, "list_research_files", _step, max_attempts, retry_interval)
+    payload = _retry_until_dict(
+        client, "list_research_files", _step, max_attempts, retry_interval, idempotent=True
+    )
     return {
         "path": payload.get("path", ""),
         "last_modified": payload.get("last_modified", ""),
@@ -180,6 +318,8 @@ def create_research_file(
         client,
         "create_research_file (POST)",
         lambda c: c.post(url, json=body, headers=_jupyter_headers(c, uid)),
+        # 非幂等：请求若已到业务层并创建成功，重试会多建一份文件
+        idempotent=False,
     )
 
     created_name = payload.get("name", "")
@@ -223,6 +363,8 @@ def trash_research_files(
         client,
         "trash_research_files",
         lambda c: c.post(url, json=names, headers=_jupyter_headers(c, uid)),
+        # 非幂等：批量移入回收站重试可能重复处理
+        idempotent=False,
     )
 
 
