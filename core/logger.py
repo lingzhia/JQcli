@@ -42,19 +42,17 @@ class JQLogger:
         if not os.path.exists(self._log_dir):
             os.makedirs(self._log_dir, exist_ok=True)
 
-    def _get_logger(self, name):
-        """获取指定名称的logger"""
-        if name in self._loggers:
-            return self._loggers[name]
+    def _attach_handlers(self, logger, *, console=True):
+        """给 logger 挂文件 handler（幂等）。
 
-        logger = logging.getLogger(name)
-        logger.setLevel(logging.DEBUG)
-
-        # 避免重复添加handler
-        if logger.handlers:
+        console=False 时只写文件：像 jqcli.http 这种底层请求日志量大，
+        终端里刷屏会淹掉 CLI 自己的输出，但文件里必须留全套。
+        """
+        if getattr(logger, "_jqcli_attached", False) or logger.handlers:
             return logger
 
-        # 日志格式
+        logger.setLevel(logging.DEBUG)
+
         formatter = logging.Formatter(
             fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S"
@@ -84,13 +82,25 @@ class JQLogger:
         daily_handler.setFormatter(formatter)
         logger.addHandler(daily_handler)
 
-        # 3. 控制台日志
-        console_handler = logging.StreamHandler()
-        console_handler.setLevel(logging.INFO)
-        console_handler.setFormatter(formatter)
-        logger.addHandler(console_handler)
+        # 3. 控制台日志（可选）
+        if console:
+            console_handler = logging.StreamHandler()
+            console_handler.setLevel(logging.INFO)
+            console_handler.setFormatter(formatter)
+            logger.addHandler(console_handler)
 
-        self._loggers[name] = logger
+        logger._jqcli_attached = True
+        return logger
+
+    def _get_logger(self, name, *, console=True):
+        """获取指定名称的logger"""
+        key = f"{name}|console={console}"
+        if key in self._loggers:
+            return self._loggers[key]
+
+        logger = logging.getLogger(name)
+        self._attach_handlers(logger, console=console)
+        self._loggers[key] = logger
         return logger
 
     @property
@@ -147,9 +157,12 @@ class JQLogger:
 logger = JQLogger()
 
 
-def get_logger(name):
-    """获取指定模块的logger"""
-    return logger._get_logger(name)
+def get_logger(name, *, console=True):
+    """获取指定模块的logger
+
+    console=False：只写日志文件，不刷终端（底层 HTTP 请求日志用）。
+    """
+    return logger._get_logger(name, console=console)
 
 
 # 便捷方法

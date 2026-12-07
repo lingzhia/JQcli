@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 import httpx
 
+from core.logger import get_logger
 from transport.errors import (
     ApiError,
     NetworkError,
@@ -42,6 +43,13 @@ _ACCEPT_ENCODING_BY_UA: dict[str, str] = {
 }
 
 _XSRF_RE = re.compile(r"(?:^|;\s*)_xsrf=([^;]+)")
+# 日志脱敏：URL / form 里的 token 值不打出来
+_TOKEN_QS_RE = re.compile(r"((?:^|[?&])token=)[^&]*")
+
+
+def redact_url(text: str) -> str:
+    """日志脱敏：把 token 查询参数的值替换成 ***。"""
+    return _TOKEN_QS_RE.sub(r"\1***", str(text or ""))
 _UA_VERSION_RE = re.compile(r"(?:Chrome|Edg)/(\d+)")
 
 # 研究环境通道：JupyterHub 单用户 server 的路径。
@@ -185,7 +193,10 @@ class ApiClient:
         self._on_cookie_change = on_cookie_change
         # 用于去重 on_cookie_change 回调：仅当 jar 中 cookie 集合变化时才通知
         self._last_jar_signature: tuple[tuple[str, str], ...] = ()
-        self._log = logging.getLogger("jqcli.http")
+        # 走 JQLogger 挂文件 handler（console=False：请求日志不刷终端）。
+        # 之前直接用 logging.getLogger，没挂 handler → 401/403、OAuth 链、
+        # 探针与诊断这些关键日志一条都没进 jqbot_*.log，冷启动只能靠猜。
+        self._log = get_logger("jqcli.http", console=False)
         # OAuth 链走到登录页 + 5xx 服务器冷启动 时的重试预算（sleep 秒数序列）
         # 默认 (3.0,) * 10 = 30s 等待 / 11 attempts：覆盖 30s 内核冷启动
         # max_attempts = len(self._retry_waits) + 1（最后一次失败不再 sleep）
@@ -194,6 +205,24 @@ class ApiClient:
         # 把 self.cookie 字符串解析后塞到 jar，使 httpx 跟随重定向时也能带主站登录态
         # （之前仅作为 header 字符串发送，跟随时丢 cookie 导致 JupyterHub OAuth 链断）
         self._sync_jar_from_cookie_str()
+
+    def _jar_names(self) -> list[str]:
+        """当前 jar 里的 cookie 名（日志用，绝不打印值）。"""
+        try:
+            return sorted({c.name for c in self._client.cookies.jar})
+        except Exception:
+            return []
+
+    def _log_outcome(self, seq: int, started: float, method: str, path: str,
+                     status: int | None, note: str = "") -> None:
+        """统一打印一次请求的结果行：序号/通道/状态/耗时。"""
+        channel = "research" if is_research_path(path) else "main"
+        elapsed = time.monotonic() - started
+        result = f"HTTP {status}" if status is not None else (note or "失败")
+        self._log.info(
+            f"[http] #{seq} ← {method} {redact_url(path)} | {result} | "
+            f"通道={channel} | {elapsed:.2f}s"
+        )
 
     def _sync_jar_from_cookie_str(self) -> None:
         """把 self.cookie 字符串解析后写入 httpx cookie jar。
@@ -382,13 +411,26 @@ class ApiClient:
         """
         current_url = path
         max_redirects = 20
-        for _ in range(max_redirects):
+        for hop in range(1, max_redirects + 1):
             response = self._request_with_retry(method, current_url, headers=headers, **kwargs)
             if response is None:
+                self._log.info(
+                    f"[http] 重定向链 {hop}/{max_redirects}：请求失败（网络层），"
+                    f"当前={redact_url(current_url)}，起始={redact_url(path)}"
+                )
                 raise NetworkError()
 
             if response.status_code not in (301, 302, 303, 307, 308):
-                if not skip_login_check and self._is_login_page_response(response, current_url):
+                is_login = (
+                    not skip_login_check
+                    and self._is_login_page_response(response, current_url)
+                )
+                self._log.info(
+                    f"[http] 重定向链 {hop}/{max_redirects} 终止：HTTP {response.status_code} "
+                    f"{redact_url(current_url)} | 登录页={is_login} | "
+                    f"通道={'research' if is_research_path(path) or is_research_path(current_url) else 'main'}"
+                )
+                if is_login:
                     if is_research_path(path) or is_research_path(current_url):
                         # OAuth 链终点是登录页 = JupyterHub 的 server 没起来，
                         # 不是主站凭证失效，交给 research 层等待重试
@@ -429,13 +471,21 @@ class ApiClient:
                         "登录已过期或凭据无效，请先执行 jqcli auth login 刷新 cookie"
                     )
                 return response
+            prev_url = current_url
             if loc.startswith("/"):
                 current_url = self.api_base + loc
             elif loc.startswith("http"):
                 current_url = loc
             else:
                 current_url = self.api_base + "/" + loc
+            self._log.info(
+                f"[http] 重定向 {hop}/{max_redirects}：{response.status_code} "
+                f"{redact_url(prev_url)} → {redact_url(current_url)}"
+            )
 
+        self._log.warning(
+            f"[http] 重定向链超过 {max_redirects} 跳，放弃：起始={redact_url(path)}"
+        )
         raise NetworkError()
 
     @staticmethod
@@ -580,7 +630,9 @@ class ApiClient:
             f"jar cookies: {jar_names}"
         )
         if not self._cookie_refresher:
+            self._log.info("[http] 无 cookie_refresher，无法刷新")
             return False
+        started = time.monotonic()
         try:
             new_cookie = self._cookie_refresher()
             if new_cookie:
@@ -590,10 +642,14 @@ class ApiClient:
                 self._reset_joinquant_jar()
                 self._sync_jar_from_cookie_str()
                 self._last_jar_signature = self._jar_signature()
-                self._log.info("Cookie 已通过 refresher 自动刷新")
+                self._log.info(
+                    f"[http] Cookie 已通过 refresher 自动刷新，"
+                    f"{time.monotonic() - started:.2f}s，jar={self._jar_names()}"
+                )
                 return True
+            self._log.warning("[http] cookie_refresher 返回空，刷新失败")
         except Exception as e:
-            self._log.warning(f"Cookie 自动刷新异常: {e}")
+            self._log.warning(f"[http] Cookie 自动刷新异常: {e}")
         return False
 
     def _reset_joinquant_jar(self) -> None:
@@ -636,6 +692,8 @@ class ApiClient:
             False 主站登录已失效（需要重新登录）
             None  网络异常，无法判断（按冷启动处理，宁可多等也不清凭据）
         """
+        started = time.monotonic()
+        self._log.info(f"[http] 主站登录探针开始：GET /default/index/researchList")
         try:
             # 复用 _send 的 headers/token 注入逻辑（主站 AJAX 的 token 走 URL query，
             # 手工构造请求会漏掉，导致探针误判 401 → 白白重登一次）
@@ -645,28 +703,44 @@ class ApiClient:
                 follow_redirects=True,
                 _probe=True,
             )
-        except NotAuthenticatedError:
+        except NotAuthenticatedError as e:
+            self._log.info(
+                f"[http] 主站登录探针结论：失效（NotAuthenticatedError，"
+                f"{time.monotonic() - started:.2f}s）: {e}"
+            )
             return False
-        except NetworkError:
+        except NetworkError as e:
+            self._log.info(
+                f"[http] 主站登录探针结论：网络异常，无法判断（{time.monotonic() - started:.2f}s）: {e}"
+            )
             return None
         except Exception as e:
-            self._log.warning(f"[ApiClient] 主站登录探针异常: {e}")
+            self._log.warning(f"[http] 主站登录探针异常（按无法判断处理）: {e}")
             return None
 
-        if response.status_code in (401, 403):
-            return False
+        elapsed = time.monotonic() - started
         url_path = str(getattr(response.url, "path", "") or "")
-        if self._is_login_page_response(response, url_path):
-            return False
-        if response.status_code != 200:
-            return None
-        try:
-            data = response.json()
-        except ValueError:
-            return False
-        if self._is_cookie_expired_response(data):
-            return False
-        return True
+        is_login = self._is_login_page_response(response, url_path)
+        verdict, reason = True, "有效"
+        if response.status_code in (401, 403):
+            verdict, reason = False, f"HTTP {response.status_code}"
+        elif is_login:
+            verdict, reason = False, f"落到登录页 {url_path}"
+        elif response.status_code != 200:
+            verdict, reason = None, f"HTTP {response.status_code}"
+        else:
+            try:
+                data = response.json()
+            except ValueError:
+                verdict, reason = False, "响应非 JSON"
+            else:
+                if self._is_cookie_expired_response(data):
+                    verdict, reason = False, "业务层 Cookie 过期码"
+        self._log.info(
+            f"[http] 主站登录探针结论：{verdict}（{reason}），"
+            f"HTTP {response.status_code}，{elapsed:.2f}s，jar={self._jar_names()}"
+        )
+        return verdict
 
     def has_jupyter_credentials(self) -> bool:
         """jar 中是否已有未过期的 JupyterHub 凭证。"""
@@ -684,10 +758,19 @@ class ApiClient:
 
         只有诊断出「登录问题」时才应调用；研究环境冷启动时绝不能走这里。
         """
-        return self._try_refresh_cookie()
+        started = time.monotonic()
+        self._log.info("[http] 重新登录主站（refresh_auth）开始：仅刷新主站 cookie，保留 Jupyter 凭证")
+        ok = self._try_refresh_cookie()
+        self._log.info(
+            f"[http] 重新登录主站（refresh_auth）{'成功' if ok else '失败'}，"
+            f"{time.monotonic() - started:.2f}s，jar={self._jar_names()}"
+        )
+        return ok
 
     def refresh_jupyter_auth(self) -> bool:
         """走一次 OAuth 链重新获取 JupyterHub 凭证（主站 cookie 不动）。"""
+        started = time.monotonic()
+        self._log.info("[http] 刷新 Jupyter 凭证（refresh_jupyter_auth）开始：走一次 OAuth 链")
         try:
             self._send(
                 "GET",
@@ -697,13 +780,20 @@ class ApiClient:
                 _accept_kind="html",
             )
         except Exception as e:
-            self._log.warning(f"[ApiClient] Jupyter 凭证刷新失败: {e}")
+            self._log.warning(
+                f"[http] 刷新 Jupyter 凭证失败（{time.monotonic() - started:.2f}s）: {e}"
+            )
             return False
         self._fix_jupyter_cookie_path()
         self.cookie = self._jar_to_cookie_str()
         self._xsrf = self._extract_xsrf(self.cookie)
         self._maybe_notify_cookie_change()
-        return self.has_jupyter_credentials()
+        ok = self.has_jupyter_credentials()
+        self._log.info(
+            f"[http] 刷新 Jupyter 凭证{'成功' if ok else '未拿到凭证'}，"
+            f"{time.monotonic() - started:.2f}s，jar={self._jar_names()}"
+        )
+        return ok
 
     def diagnose_research_failure(self) -> str:
         """研究请求失败后判别原因，返回 "login" / "jupyter" / "cold_start"。
@@ -713,19 +803,30 @@ class ApiClient:
         - cold_start : 两者都正常，只是 server 没 spawn 完，等待即可
         """
         main_ok = self.probe_main_site()
+        has_jupyter = self.has_jupyter_credentials()
         if main_ok is False:
-            self._log.info("[ApiClient] 研究请求失败诊断：主站登录已失效 → 需要重新登录")
-            return "login"
-        if main_ok is None:
-            self._log.info("[ApiClient] 研究请求失败诊断：主站探针网络异常 → 按冷启动等待")
-            return "cold_start"
-        if not self.has_jupyter_credentials():
-            self._log.info("[ApiClient] 研究请求失败诊断：缺 Jupyter 凭证 → 走一次 OAuth 链")
-            return "jupyter"
-        self._log.info("[ApiClient] 研究请求失败诊断：主站与 Jupyter 凭证均有效 → 冷启动等待")
-        return "cold_start"
+            verdict, action = "login", "重新登录主站"
+        elif main_ok is None:
+            verdict, action = "cold_start", "主站探针不可用，按冷启动等待（不清凭据）"
+        elif not has_jupyter:
+            verdict, action = "jupyter", "走一次 OAuth 链刷新 Jupyter 凭证"
+        else:
+            verdict, action = "cold_start", "主站与 Jupyter 凭证均有效，等待 server 启动"
+        self._log.info(
+            f"[http] 研究请求失败诊断：主站探针={main_ok}，Jupyter 凭证={has_jupyter} "
+            f"→ 结论={verdict}（{action}）"
+        )
+        return verdict
 
     def _send(self, method: str, path: str, *, follow_redirects: bool = False, **kwargs: Any) -> httpx.Response:
+        seq = self._request_seq + 1
+        started = time.monotonic()
+        channel = "research" if is_research_path(path) else "main"
+        self._log.debug(
+            f"[http] #{seq} → {method} {redact_url(path)} | 通道={channel} | "
+            f"follow={follow_redirects} | 探针={kwargs.get('_probe', False)} | "
+            f"jar={self._jar_names()}"
+        )
         # probe 对照（designs/11-browser-as-spec.md）：记录"要发的请求"，不关心响应。
         # 放在最前面是为了抓原始意图——后面会注入 token/ajax，归一化时这些都会被忽略。
         tap = self._tap
@@ -810,6 +911,8 @@ class ApiClient:
                 if is_research_path(path):
                     # 研究环境的 5xx 由 research 层统一等待重试，
                     # 避免内外两层预算叠加成 30s × 30 次
+                    self._log_outcome(seq, started, method, path, response.status_code,
+                                      note="研究通道 5xx → ServiceNotReadyError")
                     raise ServiceNotReadyError(
                         f"研究环境服务未就绪（HTTP {response.status_code}），等待 server 启动"
                     )
@@ -827,11 +930,15 @@ class ApiClient:
             raise ApiError("请求未返回响应")
         if response.status_code in (401, 403):
             if probe:
+                self._log_outcome(seq, started, method, path, response.status_code,
+                                  note="登录探针 → 交回判定（不刷新）")
                 return response
             if is_research_path(path):
                 # 研究通道的 401/403 通常只是 JupyterHub 的 server 还没 spawn 完。
                 # 这里绝不能走 _try_refresh_cookie()：刷新会清 joinquant jar，
                 # 顺手把 jupyter-hub-token / user-<uid> 删掉，越刷新越不可用。
+                self._log_outcome(seq, started, method, path, response.status_code,
+                                  note="研究通道 → ServiceNotReadyError（不刷新 cookie）")
                 raise ServiceNotReadyError(
                     f"研究环境尚未就绪（HTTP {response.status_code}），等待 server 启动"
                 )
@@ -861,15 +968,25 @@ class ApiClient:
                         self._xsrf = self._extract_xsrf(self.cookie)
                         self._maybe_notify_cookie_change()
                     if response.status_code == 404:
+                        self._log_outcome(seq, started, method, path, 404, note="刷新后仍 404")
                         raise NotFoundError("资源不存在")
                     if response.status_code >= 400:
+                        self._log_outcome(seq, started, method, path, response.status_code,
+                                          note="刷新后仍失败")
                         raise ApiError(f"请求失败（HTTP {response.status_code}）", status_code=response.status_code)
+                    self._log_outcome(seq, started, method, path, response.status_code,
+                                      note="主站通道，cookie 刷新后成功")
                     return response
+            self._log_outcome(seq, started, method, path, response.status_code,
+                              note="主站通道 → 刷新后仍未认证")
             raise NotAuthenticatedError("登录已过期或凭据无效")
         if response.status_code == 404:
+            self._log_outcome(seq, started, method, path, 404, note="资源不存在（不重试）")
             raise NotFoundError("资源不存在")
         if response.status_code >= 400:
+            self._log_outcome(seq, started, method, path, response.status_code)
             raise ApiError(f"请求失败（HTTP {response.status_code}）", status_code=response.status_code)
+        self._log_outcome(seq, started, method, path, response.status_code)
         return response
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:

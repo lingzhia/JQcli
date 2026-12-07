@@ -108,7 +108,21 @@ def _should_retry(exc: Exception, idempotent: bool) -> bool:
     return True
 
 
-def _run_navigate(navigate) -> None:
+def _log_info(client: ApiClient, message: str) -> None:
+    """重试主线日志：写 JQBot（终端可见 + 文件），日志失败绝不影响业务。
+
+    走 JQBot 而不是 client._log：后者是 jqcli.http，只写文件不刷终端，
+    冷启动时用户需要看到「第几次重试、还要等多久」。
+    每一次 HTTP 请求的细节仍在 jqcli.http（文件里）。
+    """
+    try:
+        from core.logger import logger as _jq_logger
+        _jq_logger.main.info(message)
+    except Exception:
+        pass
+
+
+def _run_navigate(client: ApiClient, navigate) -> None:
     """执行 navigate（触发 spawn 的导航请求），失败不打断重试。
 
     冷启动时 navigate 本身就会 302 到登录页并抛 ServiceNotReadyError——
@@ -117,37 +131,58 @@ def _run_navigate(navigate) -> None:
     """
     if navigate is None:
         return
+    started = time.monotonic()
+    _log_info(client, "[research] navigate 触发研究环境 spawn（仅首次尝试执行）")
     try:
         navigate()
-    except ServiceNotReadyError:
-        pass
+    except ServiceNotReadyError as e:
+        _log_info(
+            client,
+            f"[research] navigate 未成功（{time.monotonic() - started:.2f}s）：{e}"
+            "——已忽略，继续用业务请求探测是否就绪",
+        )
+    except Exception as e:
+        _log_info(
+            client,
+            f"[research] navigate 异常（{time.monotonic() - started:.2f}s）："
+            f"{type(e).__name__}: {e}——已忽略，继续重试",
+        )
+    else:
+        _log_info(client, f"[research] navigate 完成（{time.monotonic() - started:.2f}s）")
 
 
-def _handle_not_ready(client: ApiClient, state: dict[str, bool]) -> None:
-    """研究环境未就绪时判别原因：登录问题才重登，冷启动只等待。"""
+def _handle_not_ready(client: ApiClient, state: dict[str, bool]) -> str | None:
+    """研究环境未就绪时判别原因：登录问题才重登，冷启动只等待。
+
+    Returns:
+        实际执行的动作名（"login" / "jupyter"），未做动作时返回 None。
+    """
     try:
         diagnosis = client.diagnose_research_failure()
     except Exception as e:  # 诊断本身失败不影响重试，按冷启动处理
-        try:
-            client._log.warning(f"[research] 诊断研究环境失败原因时异常: {e}")
-        except Exception:
-            pass
-        return
+        _log_info(client, f"[research] 诊断研究环境失败原因时异常（按冷启动处理）: {e}")
+        return None
 
-    if diagnosis == "login" and not state["login_refreshed"]:
+    if diagnosis == "login":
+        if state["login_refreshed"]:
+            _log_info(client, "[research] 本次会话已重登过一次，不再重复登录")
+            return None
         state["login_refreshed"] = True
-        try:
-            client._log.info("[research] 主站登录已失效，重新登录一次（保留 Jupyter 凭证）")
-        except Exception:
-            pass
+        _log_info(client, "[research] 判定为登录问题 → 重新登录一次（保留 Jupyter 凭证）")
         client.refresh_auth()
-    elif diagnosis == "jupyter" and not state["jupyter_refreshed"]:
+        return "login"
+
+    if diagnosis == "jupyter":
+        if state["jupyter_refreshed"]:
+            _log_info(client, "[research] 本次会话已刷过 Jupyter 凭证，不再重复刷新")
+            return None
         state["jupyter_refreshed"] = True
-        try:
-            client._log.info("[research] Jupyter 凭证缺失，走一次 OAuth 链刷新")
-        except Exception:
-            pass
+        _log_info(client, "[research] 判定为 Jupyter 凭证缺失 → 走一次 OAuth 链刷新")
         client.refresh_jupyter_auth()
+        return "jupyter"
+
+    _log_info(client, "[research] 判定为冷启动 → 只等待，不重登、不刷新 cookie")
+    return None
 
 
 def _retry_until_dict(
@@ -167,38 +202,87 @@ def _retry_until_dict(
     还是 server 没起来，只有登录问题才重登，冷启动只等待。默认等待 5/10/15 秒。
     """
     schedule = _resolve_waits(max_attempts, retry_interval, waits)
+    total = len(schedule) + 1
     state = {"login_refreshed": False, "jupyter_refreshed": False}
     last_err: Exception | None = None
+    started = time.monotonic()
+    retries = 0
+    logins = 0
+    jupyter_refreshes = 0
 
-    for attempt in range(1, len(schedule) + 2):
+    _log_info(
+        client,
+        f"[research] ── {method_name} 开始 | 预算 {total} 次尝试"
+        f"（重试间隔 {', '.join(f'{w:.0f}' for w in schedule) or '无'} 秒）"
+        f" | idempotent={idempotent} | jar={getattr(client, '_jar_names', lambda: [])()}"
+    )
+
+    for attempt in range(1, total + 1):
+        attempt_started = time.monotonic()
         # navigate 只在首次触发 spawn：冷启动时它自己就会走完整 OAuth 链
         # （多步 302，单次 5~15 秒），每次重试都重走一遍纯属浪费
         if attempt == 1:
-            _run_navigate(navigate)
+            _run_navigate(client, navigate)
         try:
             result = fetch_fn(client)
             if isinstance(result, dict):
+                _log_info(
+                    client,
+                    f"[research] 尝试 {attempt}/{total} 成功 | "
+                    f"{time.monotonic() - attempt_started:.2f}s"
+                )
+                _log_info(
+                    client,
+                    f"[research] ── {method_name} 成功 | 总耗时 {time.monotonic() - started:.2f}s"
+                    f"，尝试 {attempt} 次，重试 {retries} 次，重新登录 {logins} 次"
+                    f"，Jupyter 刷新 {jupyter_refreshes} 次"
+                )
                 return result
             last_err = ApiError(f"{method_name} 返回非 dict")
+            _log_info(
+                client,
+                f"[research] 尝试 {attempt}/{total} 返回非 dict"
+                f"（{type(result).__name__}）| {time.monotonic() - attempt_started:.2f}s"
+            )
         except Exception as e:
             last_err = e
+            _log_info(
+                client,
+                f"[research] 尝试 {attempt}/{total} 失败：{type(e).__name__} | "
+                f"{time.monotonic() - attempt_started:.2f}s | {e}"
+            )
             if not _should_retry(e, idempotent):
+                _log_info(
+                    client,
+                    f"[research] ── {method_name} 放弃（{type(e).__name__} 属确定性错误，不重试）"
+                    f" | 总耗时 {time.monotonic() - started:.2f}s"
+                )
                 raise
             if isinstance(e, ServiceNotReadyError):
-                _handle_not_ready(client, state)
+                action = _handle_not_ready(client, state)
+                if action == "login":
+                    logins += 1
+                elif action == "jupyter":
+                    jupyter_refreshes += 1
 
-        if attempt >= len(schedule) + 1:
+        if attempt >= total:
             break
         wait = schedule[attempt - 1]
-        try:
-            client._log.info(
-                f"[research] 研究环境启动中（{method_name}），"
-                f"第 {attempt}/{len(schedule)} 次重试，等待 {wait:.0f} 秒"
-            )
-        except Exception:
-            pass
+        retries += 1
+        _log_info(
+            client,
+            f"[research] 等待 {wait:.0f} 秒后重试（第 {attempt}/{len(schedule)} 次）"
+            f" | 已累计等待 {sum(schedule[:attempt]):.0f} 秒"
+        )
         time.sleep(wait)
 
+    total_elapsed = time.monotonic() - started
+    _log_info(
+        client,
+        f"[research] ── {method_name} 失败 | 总耗时 {total_elapsed:.2f}s，尝试 {total} 次"
+        f"，重试 {retries} 次，重新登录 {logins} 次，Jupyter 刷新 {jupyter_refreshes} 次"
+        f" | 最后错误={type(last_err).__name__ if last_err else 'None'}"
+    )
     if isinstance(last_err, ServiceNotReadyError):
         raise ServiceNotReadyError(
             f"{method_name} 等研究环境就绪超时（已重试 {len(schedule)} 次，"
@@ -223,32 +307,78 @@ def _retry_call(
 ) -> Any:
     """retry call_fn() 直到不抛异常（用于 DELETE 之类期望 None / 抛错即失败）。"""
     schedule = _resolve_waits(max_attempts, retry_interval, waits)
+    total = len(schedule) + 1
     state = {"login_refreshed": False, "jupyter_refreshed": False}
     last_err: Exception | None = None
+    started = time.monotonic()
+    retries = 0
+    logins = 0
+    jupyter_refreshes = 0
 
-    for attempt in range(1, len(schedule) + 2):
+    _log_info(
+        client,
+        f"[research] ── {method_name} 开始 | 预算 {total} 次尝试"
+        f"（重试间隔 {', '.join(f'{w:.0f}' for w in schedule) or '无'} 秒）"
+        f" | idempotent={idempotent}"
+    )
+
+    for attempt in range(1, total + 1):
+        attempt_started = time.monotonic()
         if attempt == 1:
-            _run_navigate(navigate)
+            _run_navigate(client, navigate)
         try:
-            return call_fn()
+            result = call_fn()
+            _log_info(
+                client,
+                f"[research] 尝试 {attempt}/{total} 成功 | "
+                f"{time.monotonic() - attempt_started:.2f}s"
+            )
+            _log_info(
+                client,
+                f"[research] ── {method_name} 成功 | 总耗时 {time.monotonic() - started:.2f}s"
+                f"，尝试 {attempt} 次，重试 {retries} 次，重新登录 {logins} 次"
+                f"，Jupyter 刷新 {jupyter_refreshes} 次"
+            )
+            return result
         except Exception as e:
             last_err = e
+            _log_info(
+                client,
+                f"[research] 尝试 {attempt}/{total} 失败：{type(e).__name__} | "
+                f"{time.monotonic() - attempt_started:.2f}s | {e}"
+            )
             if not _should_retry(e, idempotent):
+                _log_info(
+                    client,
+                    f"[research] ── {method_name} 放弃（{type(e).__name__} 属确定性错误，不重试）"
+                    f" | 总耗时 {time.monotonic() - started:.2f}s"
+                )
                 raise
             if isinstance(e, ServiceNotReadyError):
-                _handle_not_ready(client, state)
-            if attempt >= len(schedule) + 1:
-                break
-            wait = schedule[attempt - 1]
-            try:
-                client._log.info(
-                    f"[research] 研究环境启动中（{method_name}），"
-                    f"第 {attempt}/{len(schedule)} 次重试，等待 {wait:.0f} 秒"
-                )
-            except Exception:
-                pass
-            time.sleep(wait)
+                action = _handle_not_ready(client, state)
+                if action == "login":
+                    logins += 1
+                elif action == "jupyter":
+                    jupyter_refreshes += 1
 
+        if attempt >= total:
+            break
+        wait = schedule[attempt - 1]
+        retries += 1
+        _log_info(
+            client,
+            f"[research] 等待 {wait:.0f} 秒后重试（第 {attempt}/{len(schedule)} 次）"
+            f" | 已累计等待 {sum(schedule[:attempt]):.0f} 秒"
+        )
+        time.sleep(wait)
+
+    _log_info(
+        client,
+        f"[research] ── {method_name} 失败 | 总耗时 {time.monotonic() - started:.2f}s"
+        f"，尝试 {total} 次，重试 {retries} 次，重新登录 {logins} 次"
+        f"，Jupyter 刷新 {jupyter_refreshes} 次"
+        f" | 最后错误={type(last_err).__name__ if last_err else 'None'}"
+    )
     if isinstance(last_err, ServiceNotReadyError):
         raise ServiceNotReadyError(
             f"{method_name} 等研究环境就绪超时（已重试 {len(schedule)} 次，"
