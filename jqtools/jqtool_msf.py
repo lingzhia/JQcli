@@ -392,15 +392,20 @@ class _MsfContext:
         # 按天自动失效（读时比日期），不写清理任务；随配置一起持久化 ——
         # 模拟盘每天重启，标记丢了，被抢的腿当天会重新跑起来。
         self.detain: Dict[str, Dict[str, Any]] = {}
-        # 占用腿：**当日唯一的资金占用身份**，与「某条腿有没有持仓」是两回事。
+        # 占用腿：**全局唯一的资金占用身份**，与「某条腿有没有持仓」是两回事。
         # {"sid": str, "priority": int, "date": "YYYYMMDD"}
-        # 规则（2026-12-04 用户口径）：
+        # 规则（2026-12-04 用户口径 + 2026-12-08 修正）：
         #   1) 某腿买入成交后它成为占用腿，容器记下来；
         #   2) 之后优先级更低的腿看到占用腿就直接跳过；
         #   3) 同级腿（并行组）触发后只发自己的交易请求，**不改变占用腿**；
-        #   4) 占用腿当日清空 → 释放；跨日自动失效（占用是当日行为）。
+        #   4) 只有两种事件能解除占用：被更高优先级抢占、该腿自己清空。
+        #      **不允许按时间清除** —— 高优先级腿只要还持有仓位，低优先级腿就永远
+        #      进不来，哪怕它只剩 100 股（用户 2026-12-08：这是优先级关系的定义）。
         # 为什么必须有它：旧判据只问「这条腿非空吗」，890 元的残余持仓会把
         # 优先级更低的整条腿挡住两天（2021-06-09/06-10 实测），而资金明明闲置着。
+        # 2026-12-04 曾用「跨日即失效」来对付那个残留，结果把真持仓跨日也清了
+        # （2026-12-08 模拟盘 561980 隔夜持仓不挡宏观，弱势期上午宏观建仓）——
+        # 现已删除该分支。
         self.occupier: Optional[Dict[str, Any]] = None
         # 本 bar 卖出回款：同一 bar 内「先卖后买」时，引擎的 available_cash
         # 未必已经反映卖出所得（2026-11-28 实测：2021-11-01 宏观调仓换出 159949
@@ -777,7 +782,7 @@ def _apply_spec(spec: Dict[str, Any]) -> None:
     _ctx.detain = {
         str(sid): dict(meta or {}) for sid, meta in (spec.get("detain") or {}).items()
     }
-    # 占用腿随配置一起恢复；跨日/已清空的由 _occupier() 懒校验释放
+    # 占用腿随配置一起恢复；已清空的由 _occupier() 懒校验释放（不按日期清除）
     occ = spec.get("occupier")
     _ctx.occupier = dict(occ) if isinstance(occ, dict) and occ.get("sid") else None
     _ctx.initialized = True
@@ -1325,7 +1330,7 @@ def msf_parallel(priority: int) -> bool:
 def msf_can_open(sid: str, day: Any = None) -> Tuple[bool, List[Dict[str, Any]]]:
     """该腿现在能不能开新仓 → ``(ok, blockers)``。
 
-    判据只看**占用腿**（当日唯一），不再逐腿问「你有没有持仓」，``blockers`` 每项
+    判据只看**占用腿**（全局唯一、跨日延续），不再逐腿问「你有没有持仓」，``blockers`` 每项
     ``{'sid', 'priority', 'reason'}``：
 
     1. 占用腿优先级**更高** → 挡住（高优先级没让路之前不许买）
@@ -1335,7 +1340,8 @@ def msf_can_open(sid: str, day: Any = None) -> Tuple[bool, List[Dict[str, Any]]]
     旧判据把「这条腿手上还有一点残余」当成「这条腿在占用资金」，100 股 890 元
     （占总资产 0.97%）就能把优先级更低的整条腿挡住两天，而账户上 9 万现金闲置
     （2021-06-09/06-10 实测）。残余不是占用 —— 占用是「谁在用这笔钱」的身份，
-    由 ``_claim_occupier`` 在成交时登记、``_occupier`` 在跨日或清空时释放。
+    由 ``_claim_occupier`` 在成交时登记、``_occupier`` 在该腿清空或被抢占时释放，
+    **不按日期清除**。
 
     **只读**：不卖仓、不登记、不改状态。要腾资金请另调 ``msf_preempt``。
     """
@@ -1378,15 +1384,18 @@ def _detain_of(sid: str, day: Any = None) -> Optional[Dict[str, Any]]:
 
 
 def _occupier(day: Any = None) -> Optional[Dict[str, Any]]:
-    """当前占用腿（**当日唯一**）；跨日或已清空时懒释放。
+    """当前占用腿（全局唯一，**跨日延续**）；只在该腿清空或被抢占时释放。
 
-    占用腿表达的是「谁在用这笔钱」这个身份，不是「谁手上还有残余」。旧判据只看
-    非空，100 股 890 元（占总资产 0.97%）就能把优先级更低的整条腿挡住两天
-    （2021-06-09/06-10 实测，资金 9 万闲置），所以这里额外要求该腿当天仍有
-    仓位 / 账本 / 待信号 —— 三者全无即视为已经释放。
+    占用腿表达的是「谁在用这笔钱」这个身份。谁占着就一直占着 —— 只要它还持有
+    任何仓位 / 账本 / 待信号，优先级更低的腿就永远进不来，哪怕它只剩 100 股。
+    这是设计意图（用户 2026-12-08 原话：「打板腿比宏观腿优先级高啊，只要打板腿
+    还在，宏观腿就永远不触发」），不是待修的缺陷。
 
-    为什么按天失效而不是写清理任务：与 ``_detain_of`` 同一个理由 —— 比日期只读
-    不写，进程重启也不会漏清；而占用本身是当日行为，隔天各腿重新竞选。
+    2026-12-04 曾加过「跨日即失效」，理由是 2021-06-09/06-10 那 890 元残余把宏观
+    腿挡了两天、9 万资金闲置 —— 那是拿错了刀：它把「真持仓跨日」也一起清掉了
+    （2026-12-08 模拟盘实测，561980 的隔夜持仓不再挡宏观，弱势期上午宏观就建仓）。
+    现在只保留两道释放口：被更高优先级抢占（``msf_preempt``）、该腿自己清空
+    （``msf_close_all`` 或 ``_occupied_reasons`` 归空）。占用身份不允许按时间清除。
     """
     occ = _ctx.occupier
     if not isinstance(occ, dict) or not occ:
@@ -1396,9 +1405,6 @@ def _occupier(day: Any = None) -> Optional[Dict[str, Any]]:
         _ctx.occupier = None
         return None
     day = str(day) if day else _today_str()
-    if day and str(occ.get("date") or "") != day:
-        _ctx.occupier = None
-        return None
     if not _occupied_reasons(sid, day):
         _ctx.occupier = None
         _log("info", f"[占用] {sid} 已清空，自动释放占用腿")
