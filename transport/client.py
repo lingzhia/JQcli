@@ -327,6 +327,21 @@ class ApiClient:
             jar.clear(domain=c.domain, path="/hub/", name=c.name)
             jar.set_cookie(c)
 
+    def _cleanup_oauth_state_cookies(self) -> None:
+        """清掉 OAuth 链用过的 state cookie。
+
+        每轮授权都会新增一条 `user-<uid>-oauth-state-<random>`，名字每次都不同，
+        按 (name, domain) 去重对它们无效。不清理会在 jar 里累积几十条
+        （2026-12-08 实测一次冷启动累积到 20+ 个），请求头被撑大后连接更容易被拒。
+        """
+        try:
+            jar = self._client.cookies.jar
+            for c in list(jar):
+                if "oauth-state" in (c.name or "").lower():
+                    jar.clear(c.domain, c.path, c.name)
+        except Exception:
+            pass
+
     def _manual_redirect_chain(
         self,
         method: str,
@@ -385,7 +400,13 @@ class ApiClient:
         raise NotAuthenticatedError("登录已过期或凭据无效")
 
     def _request_with_retry(self, method: str, url: str, *, headers: dict, max_retries: int = 3, **kwargs: Any) -> httpx.Response | None:
-        """单次 HTTP 请求 + NetworkError 本地重试，覆盖 OAuth 链中的网络瞬时抖动。"""
+        """单次 HTTP 请求 + NetworkError 本地重试，覆盖 OAuth 链中的网络瞬时抖动。
+
+        研究通道不在这里重试：JupyterHub 未就绪时连接会被直接拒绝，本地重试
+        只会把一次失败拉长成十几秒，真正的等待节奏由 research 层（5/10/15 秒）控制。
+        """
+        if is_research_path(url):
+            max_retries = 0
         for attempt in range(max_retries + 1):
             try:
                 return self._client.request(method, url, headers=headers, follow_redirects=False, **kwargs)
@@ -445,6 +466,7 @@ class ApiClient:
                 # jar→string + 触发回调，否则 _xsrf 不会被持久化到文件，
                 # 下次启动又得走一遍 OAuth 链。
                 self._fix_jupyter_cookie_path()
+                self._cleanup_oauth_state_cookies()
                 self.cookie = self._jar_to_cookie_str()
                 self._xsrf = self._extract_xsrf(self.cookie)
                 headers["Cookie"] = self.cookie
@@ -470,6 +492,7 @@ class ApiClient:
                     raise NotAuthenticatedError(
                         "登录已过期或凭据无效，请先执行 jqcli auth login 刷新 cookie"
                     )
+                self._cleanup_oauth_state_cookies()
                 return response
             prev_url = current_url
             if loc.startswith("/"):
@@ -1001,6 +1024,10 @@ class ApiClient:
             try:
                 response = self._send(method, path, **kwargs)
             except NetworkError:
+                if is_research_path(path):
+                    # 研究通道的连接失败多半是 server 还没起来，用 research 层的
+                    # 5/10/15 秒节奏等待；这里再叠 11 次 × 3 秒只会让单次尝试拖到 50 秒
+                    raise
                 # _send 内部已重试过 5xx，这里不二次重试，直接抛出
                 if attempt < len(self._retry_waits):
                     wait = self._retry_waits[attempt]

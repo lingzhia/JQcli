@@ -17,6 +17,7 @@
 import json
 import os
 import sys
+import time
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,6 +26,7 @@ from transport import research as research_mod
 from transport.client import ApiClient, is_research_path, merge_persisted_cookies
 from transport.errors import (
     ApiError,
+    NetworkError,
     NotFoundError,
     NotAuthenticatedError,
     ServiceNotReadyError,
@@ -148,6 +150,50 @@ def test_main_site_loading_html_keeps_inner_retry():
     result = http.get("/default/index/researchList")
     assert result == {"data": []}
     assert http._send.call_count == 2
+
+
+def test_research_network_error_not_retried_inner():
+    """研究通道连接失败不在 request() 内层重试 11 次。
+
+    2026-12-08 日志：一次冷启动被内层 11 次 × 3 秒放大成单次尝试 49 秒，
+    research 层的 5/10/15 秒节奏完全被淹没。
+    """
+    http = make_client(retry_waits=(0.01,) * 10)
+    http._send = MagicMock(side_effect=NetworkError())
+
+    try:
+        http.get("/user/12345/api/contents/logs")
+        raise AssertionError("应抛 NetworkError")
+    except NetworkError:
+        pass
+    assert http._send.call_count == 1, f"内层不应重试，实际 {http._send.call_count} 次"
+
+
+def test_main_site_network_error_still_retries():
+    """主站路径的连接失败保留内层重试（行为不变）。"""
+    http = make_client(retry_waits=(0.01, 0.01))
+    ok = make_response(payload={"items": [{"name": "foo.log"}]})
+    http._send = MagicMock(side_effect=[NetworkError(), ok])
+
+    result = http.get("/algorithm/index/list")
+    assert http._send.call_count == 2
+    assert result == {"items": [{"name": "foo.log"}]}
+
+
+def test_request_with_retry_skips_research_path():
+    """_request_with_retry 对研究通道不做本地重试（3 次 × 1 秒同样放大耗时）。"""
+    import httpx
+
+    http = make_client()
+    http._client.request = MagicMock(side_effect=httpx.ConnectError("boom"))
+
+    with patch.object(time, "sleep", return_value=None):
+        resp = http._request_with_retry("GET", "/user/12345/api/contents", headers={})
+
+    assert resp is None
+    assert http._client.request.call_count == 1, (
+        f"研究通道不应本地重试，实际 {http._client.request.call_count} 次"
+    )
 
 
 # ---------------------------------------------------------------- cookie 解耦
