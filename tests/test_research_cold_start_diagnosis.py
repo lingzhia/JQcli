@@ -476,3 +476,44 @@ if __name__ == "__main__":
                 failures += 1
                 print(f"FAIL {name}: {e!r}")
     sys.exit(1 if failures else 0)
+
+
+def test_redirect_loop_invalidates_jupyter_credentials():
+    """OAuth 链 20 跳不收敛 → 清掉失效 Jupyter 凭证并报未就绪（不是网络错误）。
+
+    回归 2026-12-09 实测：冷启动时旧的 user-<uid>/jupyter-hub-token 已失效，
+    /user/{uid}/api/contents 会一直 302 到 authorize，形成死循环；不清凭证的话
+    每次重试都在转圈，永远等不到就绪。
+    """
+    http = make_client()
+    http._client.cookies.set("jupyter-hub-token", "stale", domain="www.joinquant.com")
+    http._client.cookies.set("user-123", "stale", domain="www.joinquant.com")
+    loop_resp = MagicMock()
+    loop_resp.status_code = 302
+    loop_resp.headers = {"Location": "/hub/api/oauth2/authorize?client_id=user-123"}
+    http._request_with_retry = MagicMock(return_value=loop_resp)
+
+    try:
+        http._run_redirect_chain("GET", "/user/123/api/contents", headers={})
+        raise AssertionError("应抛 ServiceNotReadyError")
+    except ServiceNotReadyError:
+        pass
+
+    names = {c.name for c in http._client.cookies.jar}
+    assert "jupyter-hub-token" not in names, "失效的 hub token 必须清掉"
+    assert "user-123" not in names, "失效的 user cookie 必须清掉"
+
+
+def test_redirect_loop_on_main_site_still_network_error():
+    """主站路径的重定向循环仍按网络错误处理（行为不变）。"""
+    http = make_client()
+    loop_resp = MagicMock()
+    loop_resp.status_code = 302
+    loop_resp.headers = {"Location": "/hub/api/oauth2/authorize"}
+    http._request_with_retry = MagicMock(return_value=loop_resp)
+
+    try:
+        http._run_redirect_chain("GET", "/algorithm/index/list", headers={})
+        raise AssertionError("应抛 NetworkError")
+    except NetworkError:
+        pass

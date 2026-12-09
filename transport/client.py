@@ -327,6 +327,29 @@ class ApiClient:
             jar.clear(domain=c.domain, path="/hub/", name=c.name)
             jar.set_cookie(c)
 
+    def _invalidate_jupyter_credentials(self) -> None:
+        """清掉失效的 JupyterHub 凭证，让下一次重试重新走完整 OAuth 链。
+
+        冷启动时单用户 server 会重启，旧的 user-<uid>/jupyter-hub-token 已失效；
+        留着它们会让 /user/{uid}/api/contents 一直 302 到 authorize，形成
+        「authorize → callback → contents → authorize」死循环（2026-12-09 实测）。
+        清掉后下一轮重试会走 /hub/login 拿到新 token，一次就能成功。
+        """
+        try:
+            jar = self._client.cookies.jar
+            removed: list[str] = []
+            for c in list(jar):
+                if is_jupyter_cookie_name(c.name):
+                    jar.clear(c.domain, c.path, c.name)
+                    removed.append(c.name)
+            if removed:
+                self._log.info(f"[http] 清理失效的 Jupyter 凭证: {sorted(set(removed))}")
+                self.cookie = self._jar_to_cookie_str()
+                self._xsrf = self._extract_xsrf(self.cookie)
+                self._maybe_notify_cookie_change()
+        except Exception as e:
+            self._log.warning(f"[http] 清理 Jupyter 凭证失败: {e}")
+
     def _cleanup_oauth_state_cookies(self) -> None:
         """清掉 OAuth 链用过的 state cookie。
 
@@ -509,6 +532,13 @@ class ApiClient:
         self._log.warning(
             f"[http] 重定向链超过 {max_redirects} 跳，放弃：起始={redact_url(path)}"
         )
+        if is_research_path(path):
+            # 20 跳还没收敛 = 单用户 server 没起来 + 旧凭证让它一直转 OAuth。
+            # 清掉 Jupyter 凭证，下一轮重试会重新走 /hub/login 拿新 token。
+            self._invalidate_jupyter_credentials()
+            raise ServiceNotReadyError(
+                "研究环境 OAuth 链未收敛（server 未就绪或凭证已失效），已清理 Jupyter 凭证待重试"
+            )
         raise NetworkError()
 
     @staticmethod
@@ -1048,6 +1078,9 @@ class ApiClient:
                     # 研究通道拿到 HTML（登录页 / loading 页）都只说明 JupyterHub
                     # 的 server 还没就绪。交给 research 层统一等待重试，
                     # 不在这里刷新 cookie（刷新会删掉 Jupyter 凭证）。
+                    # server 未就绪时它自己的 token 也可能已被重置，留着会让
+                    # 下一轮重试陷入 OAuth 死循环，这里顺手清掉。
+                    self._invalidate_jupyter_credentials()
                     raise ServiceNotReadyError(
                         f"研究环境返回了非 JSON 响应（status={response.status_code}，"
                         f"path={from_url or path}），等待 server 启动"
