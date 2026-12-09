@@ -102,7 +102,7 @@ import inspect
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.5.0"
+__version__ = "0.5.2"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -1714,19 +1714,15 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
             _log("warn", f"[冲突] {security} 已归属 {owner}，拒绝 {sid} 买入")
             return None
 
-    # 同一 bar 内刚卖出的回款可能还没落进 portfolio（total_value 与
-    # available_cash 都还停在卖出前），这里用本腿当天累计回款补上，否则
-    # 同一轮调仓里第二个标的的额度会被夹成零头（2021-11-01 宏观调仓实测：
-    # 换出 159949 后买 512890 只拿到 1547.80 元，40% 仓位变现金闲置 4 个月）。
-    # 补多了也只是 grant 偏大，真实成交由引擎按现金截断，不会真的超买。
+    # 2026-12-09：容器不再夹金额 —— 策略满额下单，能成交多少由交易接口撮合，
+    # 拒单也交给接口（成交 0 股）。容器只负责归属登记与占用腿记账，不做资金判断。
+    # 历史：2026-11-28 起这里做过两处夹紧 min(value, _usable+proceeds) → min(..., cash)，
+    # 初衷是让日志金额与真实可用资金对得上（2021-11-01 宏观换仓时第二只只拿到
+    # 1547.80 元）。但夹紧的副作用是多腿同时下单时，后腿只能吃前腿留下的整手残余
+    # （2021-06-08 打板只成交 100 股 897 元），产生 100 股级幽灵仓位并污染占用腿判断。
+    # 现在改为满额下单：谁先执行谁把现金用尽，残余由整手规则决定，不在容器化解。
     proceeds = float(_ctx.sell_proceeds.get(sid, 0.0))
-    grant = min(float(value), _usable(sid) + proceeds)
-    # 再夹一次可用现金：抢占卖出后回款可能还没到账，且其他腿的占用只有引擎知道。
-    # 不夹的话 ``grant`` 只是「理论上限」，日志与 ``_register_owner`` 会按一个
-    # 买不起的金额记账（成交由引擎按现金截断，口径与日志对不上）。
-    cash = _available_cash() + sum(float(v) for v in _ctx.sell_proceeds.values())
-    if cash > 0:
-        grant = min(grant, cash)
+    grant = float(value)
     if incremental:
         order = _order_value(security, grant, style)
     else:
