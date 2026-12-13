@@ -102,7 +102,7 @@ import inspect
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -145,6 +145,7 @@ __all__ = [
     "msf_ask",
     "msf_close_all",
     "msf_preempt",
+    "msf_last_preempt",
     "msf_next_free_sid",
     "msf_router_init",
     "msf_router_mode",
@@ -413,6 +414,13 @@ class _MsfContext:
         # 一直闲置到下次调仓）。这里把当天卖出的成交金额记下来，买入夹紧时补上。
         self.sell_proceeds: Dict[str, float] = {}
         self.proceeds_day = ""
+        # 最近一次抢占的强平明细：victim_sid -> [{
+        #   "security","filled","price","amount","remaining","ok","vbook_only",
+        #   "by": 抢占方 sid, "reason": str, "date": "YYYYMMDD"}]
+        # 用途：策略侧在 msf_buy 之后读出来补写 [交易] 卖出行 —— 抢占发生在容器
+        # 内部，策略原本完全看不到，导致 trades.json 里「只买不卖」。
+        # 只在读取（msf_last_preempt）时清空，容器自己不做任何清理。
+        self.last_preempt: Dict[str, List[Dict[str, Any]]] = {}
         self.initialized = False
 
     def reset_config(self):
@@ -1611,9 +1619,13 @@ def msf_preempt(sid: str, context: Any = None, targets: Optional[Sequence[str]] 
         for sec in held:
             order = msf_close(sec)
             res = msf_fill_result(order, sec) or {}
+            filled = float(res.get("filled", 0.0) or 0.0)
+            price = float(res.get("price", 0.0) or 0.0)
             rows.append({
                 "security": sec,
-                "filled": float(res.get("filled", 0.0) or 0.0),
+                "filled": filled,
+                "price": price,
+                "amount": filled * price,
                 "remaining": float(res.get("remaining", 0.0) or 0.0),
                 "ok": bool(res.get("is_full") or res.get("is_fill")),
                 "vbook_only": False,
@@ -1636,10 +1648,39 @@ def msf_preempt(sid: str, context: Any = None, targets: Optional[Sequence[str]] 
         if day:
             _ctx.detain[other] = {"date": day, "by": sid, "reason": reason or "被抢占"}
         out[other] = rows
+        # 留下强平明细供策略侧补写 [交易] 行（含价格与数量，策略只需补成本）。
+        _ctx.last_preempt[other] = [
+            dict(r, by=sid, reason=reason or "被抢占", date=day or "") for r in rows
+        ]
         _log("info", f"[抢占] {sid}(pri={my_pri}) 清 {other}(pri={po}) {len(rows)} 笔 "
                      f"reason={reason or '-'}")
     if out:
         _persist_spec(_spec_from_state())
+    return out
+
+
+def msf_last_preempt() -> Dict[str, List[Dict[str, Any]]]:
+    """取出并清空「最近一次抢占」的强平明细。
+
+    返回 ``{被抢腿 sid: [{'security','filled','price','amount','remaining','ok',
+    'vbook_only','by','reason','date'}]}``，读完即清空（下次抢占重新累积）。
+
+    典型用法（策略侧，``msf_buy`` 之后立刻调）::
+
+        for victim, rows in msf_last_preempt().items():
+            for r in rows:
+                if r['filled'] > 0:
+                    _log_trade(context, ..., '卖出', r['security'], r['price'],
+                               int(r['filled']), ret, hold_days,
+                               f'被{r["by"]}抢占强平')
+
+    为什么需要它：抢占由容器在 ``msf_buy`` 内部完成，策略侧原本只看到一条
+    ``[抢占] X 清 Y N 笔`` 日志，拿不到价格和数量，导致 trades.json 里被强平的
+    标的「只买不卖」。这里把成交明细交回策略，成本与持仓天数由策略自己补。
+    """
+    _ensure()
+    out = {k: list(v) for k, v in _ctx.last_preempt.items()}
+    _ctx.last_preempt = {}
     return out
 
 
