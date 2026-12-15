@@ -149,8 +149,8 @@ def chromium_installed() -> bool:
 #: 可选依赖缺失时「哪些功能不可用」的统一表述——输出里必须让用户看到后果，
 #: 只报「未安装」等于没说清楚影响面。
 IMPACT_CHROMIUM = (
-    "浏览器模式（--browser/--cdp）、回测交易记录/持仓的浏览器抓取、"
-    "auth update 的浏览器兜底均不可用"
+    "浏览器模式（--browser/--agent）、回测交易记录/持仓的浏览器抓取、"
+    "auth update 的浏览器兜底均不可用（--cdp 另有系统 Chrome 前提，与此项无关）"
 )
 IMPACT_RESEARCH = "research 相关命令（列文件、上传、下载）不可用"
 IMPACT_COMMUNITY = "community 相关命令不可用"

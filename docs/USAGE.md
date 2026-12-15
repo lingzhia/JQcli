@@ -343,7 +343,7 @@ jqcli setup --check --json      # 同上，输出结构化结果给脚本/Agent
 
 `--check` 只读，`ready: false` 时用退出码 1 表示未就绪。
 
-自检项分必备与可选：可选的有内置 Chromium、研究环境、社区接口、回测历史库。可选缺失不会让自检失败，但阶段行会降级成 `!`、汇总里写明「可选 N 项不可用」，每项 detail 都会点出具体影响（例如缺 Chromium 时提示「浏览器模式（--browser/--cdp）、回测交易记录/持仓的浏览器抓取、auth update 的浏览器兜底均不可用」）。
+自检项分必备与可选：可选的有内置 Chromium、研究环境、社区接口、回测历史库。可选缺失不会让自检失败，但阶段行会降级成 `!`、汇总里写明「可选 N 项不可用」，每项 detail 都会点出具体影响（例如缺 Chromium 时提示「浏览器模式（--browser/--agent）、回测交易记录/持仓的浏览器抓取、auth update 的浏览器兜底均不可用（--cdp 另有系统 Chrome 前提，与此项无关）」）。
 
 `--json` 结构：
 
@@ -685,7 +685,7 @@ jqcli --http strategies list
 | `--account <账号>` | 临时指定账号（**不改默认账号**）。支持索引/名称/手机号。**必须在子命令前**：`jqcli --account 1 strategies list` |
 | `--browser` | 强制浏览器模式：Playwright 内置 Chromium、无头、独立 context，结束后自动关闭 |
 | `--agent` | 同 `--browser`（保留兼容，两者完全等价） |
-| `--cdp` | 开发模式：可见窗口，可接管本地 9222 上的 Chrome，结束后保留浏览器（需要系统 Chrome）。排查页面交互时用 |
+| `--cdp` | 开发模式：可见窗口，可接管本地 9222 上的 Chrome，结束后保留浏览器（需要系统 Chrome，按各平台常见路径查找）。排查页面交互时用 |
 | `--http` | 强制 HTTP 模式（纯 httpx,不调浏览器,失败不降级） |
 | `--cookies-file <路径>` | 指定 cookies 文件（更底层的兜底，--account 走不通时再用） |
 | `--trace-network` | 录制浏览器请求到 `~/.jqcli/traces/*.har`（调试用） |

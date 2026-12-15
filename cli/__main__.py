@@ -173,7 +173,7 @@ def main():
     mode_group.add_argument("--http", action="store_true", help="强制 HTTP 模式（失败直接返回）")
     mode_group.add_argument(
         "--cdp", action="store_true",
-        help="开发模式：接管/启动可见 Chrome，结束后保留（需系统 Chrome）",
+        help="开发模式：接管/启动可见 Chrome，结束后保留（需系统 Chrome，各平台自动查找）",
     )
     mode_group.add_argument(
         "--browser", action="store_true",

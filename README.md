@@ -17,7 +17,7 @@
 | Python | 3.10 及以上（`python3 --version` 查看） |
 | pip | 随 Python 自带 |
 | 磁盘 | 依赖约 200MB（含 opencv、验证码识别） |
-| Chromium | **可选**，只有浏览器模式（`--browser` / `--cdp`）与 HTTP 失败降级时才需要 |
+| Chromium | **可选**，只有浏览器模式（`--browser` / `--agent`）与 HTTP 失败降级时才需要；`--cdp` 另需系统 Chrome，不用 Chromium |
 
 ### 方式一：源码安装（推荐）
 
@@ -50,6 +50,7 @@ python -m playwright install chromium    # Windows（playwright 可能不在 PAT
 ```
 
 `--cdp` 是开发模式，走的是系统 Chrome（可接管、可见），只给排查页面交互时用。
+Windows 与 Linux 上按各平台常见安装路径、再退回 PATH 自动查找 Chrome/Chromium。
 
 ### 验证安装
 
@@ -170,7 +171,7 @@ jqcli strategies list --json          # --json / --debug：写在子命令之后
 | 触发方式 | 涉及功能 | 说明 |
 |---|---|---|
 | **HTTP 失败才自动降级** | `jqcli auth update`、`jqcli strategies history trades`、`jqcli strategies history positions`、`jqcli score` | 默认全走 HTTP；接口被风控/限频时才自动改用浏览器重试，不需要手动干预 |
-| **显式加 flag 才用** | 其余全部命令（积分、策略增删改、一键回测、研究环境、社区） | 加 `--browser` 才会启浏览器；不加就走 HTTP。`--cdp` 是开发模式，可见窗口 + 可接管 |
+| **显式加 flag 才用** | 其余全部命令（积分、策略增删改、一键回测、研究环境、社区） | 加 `--browser` 才会启浏览器；不加就走 HTTP。`--cdp` 是开发模式，走系统 Chrome，可见窗口 + 可接管 |
 
 登录与积分的滑块验证码已在 HTTP 路径内自动求解（`core/slider.py`），无需浏览器。
 
@@ -180,7 +181,7 @@ jqcli strategies list --json          # --json / --debug：写在子命令之后
 playwright install chromium          # macOS / Linux
 python -m playwright install chromium  # Windows（playwright 可能不在 PATH）
 
-只要不加 `--browser`/`--cdp`、也不依赖上表的降级兜底，就始终不会碰 Chromium——不装也能跑全部 HTTP 路径。内置 Chromium 缺失时程序会直接报错并提示安装，不会偷偷改用系统 Chrome。
+只要不加 `--browser`、也不依赖上表的降级兜底，就始终不碰浏览器——不装也能跑全部 HTTP 路径。内置 Chromium 缺失时程序会直接报错并提示安装，不会偷偷改用系统 Chrome（唯一的系统 Chrome 入口是显式的 `--cdp`）。
 
 **登录**：`auth login` 与 `auth update` 都走 HTTP，遇到滑块验证码（code 105）会自动取图、模板匹配、带 `valideCode` 重放，全程不开浏览器。只有连续失败（服务端限频）时才需要手动兜底：
 

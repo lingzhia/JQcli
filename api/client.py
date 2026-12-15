@@ -97,6 +97,7 @@ class JQClient:
             account: 账号名称（account1/account2/account3）
             agent: 浏览器路径是否走 agent 模式（默认 True）：Playwright 内置 Chromium、
                 无头、独立 context、用完即关，不依赖系统 Chrome。传 False 走 CDP 开发模式。
+                CLI 层只有显式 `--cdp` 会传 False，其余模式（含 --browser/--agent）保持默认。
             cookies_file: cookies 文件路径（默认从配置读取或使用 joinquant_cookies.json）
             mode: 运输模式，hybrid（默认）/ http / browser
             trace_network: 是否录制浏览器网络请求到 HAR 文件(写入 JQCLI/traces/)
@@ -589,13 +590,13 @@ class JQClient:
                 )
                 self._log.info("[JQClient] 浏览器初始化完成（Agent 模式）")
             else:
-                # CDP 模式（默认）
+                # CDP 模式（仅 --cdp 传 agent=False 时进入，非默认路径）
                 self._page, _ = self._browser.init_webdriver(headless=self.headless)
                 self._log.info("[JQClient] 浏览器初始化完成（CDP 模式）")
             return ApiResult.ok(None)
         except Exception as e:
             self._log.error(f"[JQClient] 浏览器初始化失败: {e}")
-            # CDP 连接失败时，清除缓存（main 分支逻辑）
+            # 浏览器初始化失败时清除登录态缓存（Agent/CDP 两种模式共用此兜底）
             state = self._read_state()
             if "last_login_check" in state:
                 del state["last_login_check"]

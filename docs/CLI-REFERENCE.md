@@ -11,7 +11,7 @@
 | `-h, --help` | 显示帮助并退出 |
 | `--account N` | 临时指定账号（索引/名称/手机号），必须放在命令之前 |
 | `--http` | 强制 HTTP 模式（失败直接返回） |
-| `--cdp` | 开发模式：接管/启动可见 Chrome，结束后保留（需系统 Chrome） |
+| `--cdp` | 开发模式：接管/启动可见 Chrome，结束后保留（需系统 Chrome，按各平台常见路径查找；与 `--browser` 的内置 Chromium 无关） |
 | `--browser` | 强制浏览器模式（默认用内置 Chromium，无头） |
 | `--agent` | 同 --browser（保留兼容） |
 | `--trace-network` | 录制浏览器网络请求到 traces/*.har |
@@ -876,4 +876,3 @@ jqcli research download [-h] [--debug] [--json] [--cookies-file COOKIES_FILE] na
 ```
 jqcli research upload [-h] [--debug] [--json] [--cookies-file COOKIES_FILE] local_path
 ```
-

@@ -4,7 +4,9 @@ import json
 import time
 import os
 import random
+import shutil
 import subprocess
+import sys
 
 from core.logger import logger
 from core import paths
@@ -102,10 +104,15 @@ class PlaywrightManager:
             ) from exc
 
     def init_webdriver(self, debugger_address=None, headless=True):
-        """初始化浏览器
+        """初始化 CDP 浏览器（只服务 CLI 的显式 `--cdp` 开发模式）
+
+        适用范围：默认的 `--browser`/`--agent` 与 hybrid 降级路径都走
+        `init_browser_cookie_mode`（Playwright 内置 Chromium，无需系统 Chrome），
+        不会进到本方法。这里会启动/接管一个可见的系统 Chrome，因此要求机器上
+        装了 Google Chrome 或 Chromium。
 
         优先尝试通过 CDP 连接到已启动的 Chrome，
-        只有连接失败时才启动新浏览器（保持登录状态）。
+        只有连接失败时才启动新的 Chrome 进程（保持登录状态）。
 
         Returns:
             tuple: (page, new_browser_launched)
@@ -185,16 +192,33 @@ class PlaywrightManager:
                 except Exception as e:
                     self._log.warning(f"[Playwright] 清理 {lock_name} 失败: {e}")
 
-        # 查找系统 Chrome
+        # 查找系统 Chrome（仅 --cdp 需要；--browser 用 Playwright 内置 Chromium）
         chrome_paths = [
+            # macOS
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            # Windows：默认安装、Program Files (x86)、用户级安装
+            os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+            # Linux：发行版包管理与 snap/flatpak 的常见落点
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
         ]
         chrome_exe = None
         for path in chrome_paths:
             if os.path.exists(path):
                 chrome_exe = path
                 break
+        if chrome_exe is None:
+            # 兜底：PATH 里能直接找到的 Chrome/Chromium（Windows 的 chrome.exe 也走这里）
+            for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
+                chrome_exe = shutil.which(name)
+                if chrome_exe:
+                    break
 
         if chrome_exe:
             user_agent = random.choice(USER_AGENTS)
@@ -349,34 +373,37 @@ class PlaywrightManager:
         return self.context.pages
 
     def _cleanup_residual_chrome(self):
-        """清理残留的 Chrome 进程，避免端口冲突"""
-        try:
-            # 方法1：使用 lsof 查找占用 9222 端口的进程
-            result = subprocess.run(
-                ["lsof", "-i", ":9222", "-t"],
-                capture_output=True,
-                text=True
-            )
-            if result.stdout.strip():
-                pids = result.stdout.strip().split("\n")
-                self._log.info(f"[Playwright] 发现残留 Chrome 进程 (PID: {pids})，清理中...")
-                for pid in pids:
-                    try:
-                        subprocess.run(["kill", "-9", pid], capture_output=True)
-                    except Exception as e:
-                        self._log.warning(f"[Playwright] 清理进程 {pid} 失败: {e}")
-                time.sleep(1)
-                self._log.info("[Playwright] 残留 Chrome 进程已清理")
+        """清理残留的 Chrome 进程，避免端口冲突
 
-            # 方法2：备用 - 查找 Chrome/Chromium 进程
-            result = subprocess.run(
-                ["pgrep", "-f", "Chrome.*remote-debugging-port=9222"],
-                capture_output=True,
-                text=True
-            )
-            if result.stdout.strip():
-                pids = result.stdout.strip().split("\n")
-                self._log.info(f"[Playwright] 发现残留 Chrome 进程 (PGREP: {pids})，清理中...")
+        只在 `--cdp` 启动独立系统 Chrome 之前调用。按平台选工具：Windows 用
+        netstat + taskkill，macOS/Linux 用 lsof 与 pgrep。工具缺失时只记日志
+        跳过——容器和精简镜像经常不装 lsof，不能因此中断初始化。
+        """
+        try:
+            if sys.platform == "win32":
+                self._cleanup_residual_win32()
+            else:
+                self._cleanup_residual_posix()
+        except Exception as e:
+            # 清理是尽力而为的前置动作，任何失败都不能挡住后面的 Chrome 启动
+            self._log.warning(f"[Playwright] 清理残留 Chrome 进程失败: {e}")
+
+    def _cleanup_residual_posix(self):
+        """lsof 与 pgrep 各自独立处理：一种方式失败不影响另一种。"""
+        finders = (
+            ("lsof", ["lsof", "-i", ":9222", "-t"]),
+            ("pgrep", ["pgrep", "-f", "Chrome.*remote-debugging-port=9222"]),
+        )
+        for name, argv in finders:
+            if not shutil.which(name):
+                self._log.info(f"[Playwright] 未找到 {name}，跳过该方式的残留进程清理")
+                continue
+            try:
+                result = subprocess.run(argv, capture_output=True, text=True)
+                pids = [p for p in result.stdout.split() if p]
+                if not pids:
+                    continue
+                self._log.info(f"[Playwright] 发现残留 Chrome 进程 ({name.upper()}: {pids})，清理中...")
                 for pid in pids:
                     try:
                         subprocess.run(["kill", "-9", pid], capture_output=True)
@@ -384,8 +411,33 @@ class PlaywrightManager:
                         self._log.warning(f"[Playwright] 清理进程 {pid} 失败: {e}")
                 time.sleep(1)
                 self._log.info("[Playwright] 残留 Chrome 进程已清理")
+            except Exception as e:
+                self._log.warning(f"[Playwright] {name} 清理残留进程失败: {e}")
+
+    def _cleanup_residual_win32(self):
+        """netstat 找 9222 端口的监听进程，taskkill 强制结束。"""
+        try:
+            out = subprocess.run(
+                ["netstat", "-ano"], capture_output=True, text=True
+            ).stdout
         except Exception as e:
-            self._log.warning(f"[Playwright] 清理残留 Chrome 进程失败: {e}")
+            self._log.warning(f"[Playwright] netstat 执行失败: {e}")
+            return
+        pids = set()
+        for line in out.splitlines():
+            if ":9222" not in line:
+                continue
+            parts = line.split()
+            if len(parts) >= 5 and parts[-1].isdigit():
+                pids.add(parts[-1])
+        if not pids:
+            return
+        self._log.info(f"[Playwright] 发现残留 Chrome 进程 (NETSTAT: {sorted(pids)})，清理中...")
+        for pid in pids:
+            try:
+                subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+            except Exception as e:
+                self._log.warning(f"[Playwright] 清理进程 {pid} 失败: {e}")
 
     def quit(self):
         """关闭浏览器
