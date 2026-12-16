@@ -1258,7 +1258,21 @@ class JQClient:
         m = re.search(r'_(\d{8})_\d{4}_(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_(\d+)\.log$', log_name)
         return int(m.group(4)) if m else None
 
-    def _download_log_and_organize(self, strategy_name: str, log_name: str, local_file_path: str, backtest_result: dict = None):
+    def _result_dir_name(self, strategy_dir: str, log_name: str, started_at: datetime = None) -> str:
+        """结果目录名：backtest_<策略目录名>_<运行时间>_<开始日期>_<结束日期>_<资金>
+
+        日期不带横线、时间到秒；与 LingRun 的 result_ling 目录同名同构。
+        """
+        strategy = os.path.basename(os.path.normpath(strategy_dir))
+        m = re.search(r'_(\d{8})_\d{4}_(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_(\d+)\.log$', log_name)
+        run_time = (started_at or datetime.now()).strftime('%Y%m%d_%H%M%S')
+        if not m:
+            return f"backtest_{strategy}_{run_time}"
+        start = m.group(2).replace('-', '')
+        end = m.group(3).replace('-', '')
+        return f"backtest_{strategy}_{run_time}_{start}_{end}_{m.group(4)}"
+
+    def _download_log_and_organize(self, strategy_name: str, log_name: str, local_file_path: str, backtest_result: dict = None, started_at: datetime = None):
         """下载日志并整理到 result_jq/ 目录
 
         Args:
@@ -1266,6 +1280,7 @@ class JQClient:
             log_name: 日志文件名
             local_file_path: 本地策略文件路径
             backtest_result: 回测结果字典
+            started_at: 回测启动时间（结果目录名里的运行时间）
         """
         # 确定输出目录
         strategy_dir = os.path.dirname(os.path.abspath(local_file_path)) if local_file_path else os.getcwd()
@@ -1288,13 +1303,14 @@ class JQClient:
 
         self._log.info(f"[JQClient] 日志已下载: {saved}")
 
-        # 整理到子目录
-        log_basename = os.path.splitext(log_name)[0]
-        target_dir = os.path.join(result_dir, log_basename)
+        # 整理到子目录（目录名按策略目录名统一规范，内部文件名与目录名同 stem）
+        dir_name = self._result_dir_name(strategy_dir, log_name, started_at)
+        target_dir = os.path.join(result_dir, dir_name)
         os.makedirs(target_dir, exist_ok=True)
 
         # 移动日志
-        shutil.move(saved, os.path.join(target_dir, os.path.basename(saved)))
+        log_file_name = dir_name + os.path.splitext(os.path.basename(saved))[1]
+        shutil.move(saved, os.path.join(target_dir, log_file_name))
         # 复制策略文件（如果存在）
         if local_file_path and os.path.exists(local_file_path):
             strategy_copy = os.path.join(target_dir, f"{strategy_name}.py")
@@ -1326,10 +1342,10 @@ class JQClient:
                     self._log.warning(f"[JQClient] HTML 报告生成失败: {e}")
 
         # 自动解析交易/持仓(按父项目策略目录 skill 规范,纯本地)
-        log_full_path = os.path.join(target_dir, os.path.basename(saved))
+        log_full_path = os.path.join(target_dir, log_file_name)
         try:
             from modules.parse import parse_trades, parse_holdings
-            stem = os.path.splitext(os.path.basename(saved))[0]
+            stem = dir_name
             trades = parse_trades(log_full_path)
             holdings = parse_holdings(log_full_path)
             with open(os.path.join(target_dir, f"{stem}.trades.json"), "w", encoding="utf-8") as f:
@@ -1366,7 +1382,7 @@ class JQClient:
                 self._log.warning(f"[JQClient] 注册表更新失败: {e}")
 
         self._log.info(f"[JQClient] 日志下载完成！结果目录: {target_dir}")
-        return True
+        return dir_name
 
     def _validate_backtest_params(
         self,
@@ -1552,6 +1568,7 @@ class JQClient:
         backtest_id: str,
         final_result: dict,
         log_name: str | None,
+        started_at: datetime = None,
     ) -> None:
         """仅 backtest <文件> 路径调用：下载日志 + 写入 SQLite"""
         if not resolved_file_path:
@@ -1559,15 +1576,17 @@ class JQClient:
         result_dir, log_path = "", ""
         if log_name:
             try:
-                self._download_log_and_organize(
+                dir_name = self._download_log_and_organize(
                     strategy_name_for_run,
                     log_name,
                     resolved_file_path,
                     backtest_result=final_result,
+                    started_at=started_at,
                 )
                 from modules.algorithm.registry import BacktestRegistry
                 result_dir = BacktestRegistry.REGISTRY_DIR or ""
-                log_path = os.path.join(result_dir, log_name) if log_name else ""
+                if dir_name:
+                    log_path = os.path.join(result_dir, dir_name, dir_name + os.path.splitext(log_name)[1])
             except Exception as e:
                 self._log.warning(f"[JQClient] 日志下载失败: {e}")
         else:
@@ -1681,7 +1700,8 @@ class JQClient:
         # 完成的，结束后再抓就晚了 —— 回测跨分钟时两侧 minute 不一致，
         # find_backtest_log 严格语义下返回 None。常用模式就是分钟内完成，
         # 跨分钟属已知边界，重跑即可。
-        runtime = datetime.now().strftime('%Y%m%d_%H%M')
+        started_at = datetime.now()
+        runtime = started_at.strftime('%Y%m%d_%H%M')
 
         # 3. 调度执行
         def http_func():
@@ -1746,6 +1766,7 @@ class JQClient:
             self._write_backtest_record(
                 strategy_name_for_run, resolved_file_path,
                 bt_id, fin_res, log_name,
+                started_at=started_at,
             )
         return ApiResult.ok(backtest_data, backtest_id=bt_id, status="回测完成")
 
