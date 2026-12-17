@@ -754,7 +754,8 @@ class TestAskAndPreempt(unittest.TestCase):
         msf.msf_buy("510300.XSHG", 50000, "MACRO")
         self.assertTrue(msf.msf_holdings("MACRO") or msf.msf_owner("510300.XSHG"))
         msf.msf_preempt("DABAN", reason="高优先级让位")
-        msf.msf_buy("600000.XSHG", 30000, "DABAN", phantom=True, price=10.0)
+        msf.msf_buy("600000.XSHG", 30000, "DABAN")
+        msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
         self.assertFalse(msf.msf_holdings("MACRO"), "抢占后低优先级持仓必须清空")
         st = msf.msf_ask("MACRO")
         self.assertFalse(st["run"])
@@ -765,23 +766,29 @@ class TestAskAndPreempt(unittest.TestCase):
                           "隔天还生效的话，被抢的腿会永久停摆")
 
     def test_does_not_preempt_same_priority(self):
-        msf.msf_buy("159915.XSHE", 20000, "MOMENTUM", phantom=True, price=10.0)
-        msf.msf_buy("600000.XSHG", 20000, "DABAN", phantom=True, price=10.0)
+        msf.msf_buy("159915.XSHE", 20000, "MOMENTUM")
+        msf.msf_vbook_add("MOMENTUM", "159915.XSHE", "20260106", 10.0)
+        msf.msf_buy("600000.XSHG", 20000, "DABAN")
+        msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
         self.assertIn("159915.XSHE", msf.msf_vbook_codes("MOMENTUM"),
                       "同级不抢：清同级等于推翻并行设计")
 
     def test_bottom_preempts_both_lower_legs(self):
-        msf.msf_buy("600000.XSHG", 20000, "DABAN", phantom=True, price=10.0)
-        msf.msf_buy("159915.XSHE", 20000, "MOMENTUM", phantom=True, price=10.0)
+        msf.msf_buy("600000.XSHG", 20000, "DABAN")
+        msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
+        msf.msf_buy("159915.XSHE", 20000, "MOMENTUM")
+        msf.msf_vbook_add("MOMENTUM", "159915.XSHE", "20260106", 10.0)
         msf.msf_preempt("BOTTOM", reason="抄底腾空全场")
-        msf.msf_buy("510500.XSHG", 30000, "BOTTOM", phantom=True, price=5.0)
+        msf.msf_buy("510500.XSHG", 30000, "BOTTOM")
+        msf.msf_vbook_add("BOTTOM", "510500.XSHG", "20260106", 5.0)
         self.assertEqual(msf.msf_vbook_codes("DABAN"), [])
         self.assertEqual(msf.msf_vbook_codes("MOMENTUM"), [])
         self.assertFalse(msf.msf_ask("DABAN")["run"])
 
     def test_must_close_when_blocked_with_position(self):
         msf.msf_buy("510300.XSHG", 50000, "MACRO")
-        msf.msf_buy("600000.XSHG", 10000, "DABAN", phantom=True, price=10.0)
+        msf.msf_buy("600000.XSHG", 10000, "DABAN")
+        msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
         st = msf.msf_ask("MACRO")
         self.assertFalse(st["run"])
         self.assertTrue(st["must_close"] or not st["real_holdings"],

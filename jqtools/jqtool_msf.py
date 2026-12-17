@@ -102,7 +102,7 @@ import inspect
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.5.3"
+__version__ = "0.5.4"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -1554,16 +1554,16 @@ def msf_ask(sid: str, day: Any = None) -> Dict[str, Any]:
     }
 
 
-def msf_close_all(sid: str, phantom: bool = True) -> List[Dict[str, Any]]:
+def msf_close_all(sid: str) -> List[Dict[str, Any]]:
     """清掉某腿的全部持仓与账本，返回逐笔结果（策略按 ``msf_ask`` 的 ``must_close`` 调用）。
 
-    ``phantom=True`` 连账本一起销：不清账本的话，账本口径的腿会一直以为自己有仓。
+    账本一并清空：不清的话，账本口径的腿会一直以为自己有仓。
     """
     _ensure(_ctx.context)
     sid = str(sid)
     rows = []
     for sec in list(_holding_view(sid)[1]):
-        order = msf_close(sec, phantom=phantom, sid=sid)
+        order = msf_close(sec)
         res = msf_fill_result(order, sec) or {}
         rows.append({
             "security": sec,
@@ -1735,7 +1735,7 @@ def _auto_preempt(sid: str) -> Dict[str, List[Dict[str, Any]]]:
 
 
 def _open(security: Any, value: float, sid: str, style: Any = None,
-          incremental: bool = False, phantom: bool = False, price: Optional[float] = None):
+          incremental: bool = False):
     """买入收口：额度夹紧 + 归属登记。incremental=True 用 order_value（增量金额）。"""
     _ensure(_ctx.context)
     sid = str(sid)
@@ -1777,33 +1777,27 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
         _log("info", f"[容器] 买入 {security} sid={sid} grant={grant:.2f} filled={filled} proceeds={proceeds:.2f}")
     else:
         _log("info", f"[买入未成交] {security} sid={sid} grant={grant:.2f}")
-    if phantom:
-        # 虚拟账本口径：委托发出即记账，不看真实成交几股（理由见 _MsfContext.vbook）
-        msf_vbook_add(sid, security, None, price if price is not None else 0.0)
     return order
 
 
-def msf_buy(security: Any, value: float, sid: str, style: Any = None,
-            phantom: bool = False, price: Optional[float] = None):
+def msf_buy(security: Any, value: float, sid: str, style: Any = None):
     """统一买入（目标市值语义）。
 
     ``value`` = 期望持仓市值；实际下单额受容器额度夹紧（``msf_usable``）。
     适合「一只标的占一条腿」的场景；每只固定金额的多持仓腿用 ``msf_buy_amount``。
 
-    ``phantom=True``：委托发出即记入该腿虚拟账本，**不看真实成交几股**。
-    用于多条腿各自按总资产算信号、真实资金谁先成交谁占的场景。
+    虚拟账本只由策略按自己的信号写入（``msf_vbook_add``），本函数不碰账本。
     """
-    return _open(security, value, sid, style, incremental=False, phantom=phantom, price=price)
+    return _open(security, value, sid, style, incremental=False)
 
 
-def msf_buy_amount(security: Any, amount: float, sid: str, style: Any = None,
-                   phantom: bool = False, price: Optional[float] = None):
+def msf_buy_amount(security: Any, amount: float, sid: str, style: Any = None):
     """增量买入（``order_value`` 语义）：在现有持仓上再加 ``amount`` 金额。
 
     多持仓腿（如打板每只固定金额）用这个，避免 ``msf_buy`` 的「目标市值」把已有持仓砍掉。
-    ``phantom`` 同 ``msf_buy``。
+    虚拟账本只由策略按自己的信号写入（``msf_vbook_add``），本函数不碰账本。
     """
-    return _open(security, amount, sid, style, incremental=True, phantom=phantom, price=price)
+    return _open(security, amount, sid, style, incremental=True)
 
 
 def msf_sell(security: Any, value: float = 0.0, style: Any = None):
@@ -1823,17 +1817,14 @@ def msf_sell(security: Any, value: float = 0.0, style: Any = None):
     return order
 
 
-def msf_close(security: Any, phantom: bool = False, sid: Optional[str] = None):
+def msf_close(security: Any):
     """全平并清理归属。
 
-    ``phantom=True``：同时把该标的从虚拟账本销账。``sid`` 缺省取当前归属腿；
-    传 ``sid`` 则销指定腿的账（同一只票被两条腿各自记账时用得上）。
+    虚拟账本由策略自己销账（``msf_vbook_del``）；本函数只管真实持仓的下单，
+    不碰账本 —— 同一只票被两条腿各自记账、或只有账本没有真实持仓时都如此。
     """
     _ensure(_ctx.context)
-    book_sid = sid or _ctx.owner.get(security)
     order = msf_sell(security, 0.0)
-    if phantom and book_sid:
-        msf_vbook_del(book_sid, security)
     return order
 
 

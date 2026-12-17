@@ -176,8 +176,10 @@ cp jqtools/jqtool_msf.py /tmp/jqmsf.py && jqcli research upload /tmp/jqmsf.py
 或 `'share'`（按 `ratio` 切分）。旧元组写法仍能读，但新代码一律用 dict。
 
 虚拟账本（2026-11-24 在策略侧引入）迁入容器：`msf_vbook_add/del/codes/has/meta/all`，
-随 spec 持久化。`msf_buy(..., phantom=True)` 表示「无论真实成交与否都记一笔」——
-打板与动量两腿靠它表达「信号已发出」，与真实成交解耦。
+随 spec 持久化。账本由策略按自己的买卖信号写入 / 销账：`msf_vbook_add` 在买入信号
+发出时记账、`msf_vbook_del` 在卖出信号发出时销账，与真实成交解耦。
+2026-12-17 起 `msf_buy` / `msf_buy_amount` / `msf_close` / `msf_close_all` 的
+`phantom` / `price` 参数已移除（订单接口不再自动写 / 销账本）。
 
 **删除**（实测零触发或与三机制重复）：`ratio` 借用同行（`_others_unused`）、
 `max_borrow_ratio`、`enable_cash_clamp`、`min_open_grant`、`max_total_exposure_ratio`、
@@ -204,12 +206,12 @@ v0.3.0 把 `msf_preempt` 作为原语交给策略，实际结果是策略侧手�
   cash / total / usable / blocked_by / detained / must_close`。判序：未注册 → 已禁用 →
   今日被抢占 → `msf_can_open` 的 blockers。
 - **持仓口径由框架推导**，不需要注册字段：`priority` 在 `parallel_groups` 里（同级并行）
-  → 返回账本 `holdings`；否则 → 返回真实持仓。`real_holdings` 始终给真实值，
-  账本口径的腿卖出时按它清。
+   → 返回账本 `holdings`；否则 → 返回真实持仓。`real_holdings` 始终给真实值，
+  账本口径的腿卖出时按账本信号判断（不拿真实持仓做前置拦截），真实有多少清多少。
 - **`detain`**：被抢腿记 `{sid: {'date','by','reason'}}`，随 spec 持久化；
   读时比日期，跨日自动失效（不写清理任务）。被抢腿当天 `msf_ask` 返回
   `run=False, reason='今日已被 X 抢占', must_close=True`。
-- **`msf_close_all(sid, phantom=True)`**：清该腿真实持仓 + 全部账本。
+- **`msf_close_all(sid)`**：清该腿真实持仓 + 全部账本。
 - `_open()` 的 grant 增加现金夹紧（`min(grant, 可用现金)`）。
 
 **抢占已内建进 `msf_buy`（2026-11-28，v0.4.0 修订）**
