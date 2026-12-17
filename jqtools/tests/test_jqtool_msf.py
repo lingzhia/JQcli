@@ -746,9 +746,14 @@ class TestAskAndPreempt(unittest.TestCase):
                          "不在并行组的腿必须按真实持仓，账本只是信号视图")
 
     def test_same_priority_group_runs_in_parallel(self):
+        # 占用身份在**成交**时登记（2026-12-04 起 msf_can_open 只看占用腿）：
+        # 只有账本记录（委托没成交）不占真实资金，不该挡住低优先级腿。
         msf.msf_vbook_add("DABAN", "600000.XSHG", "20260106", 10.0)
+        self.assertTrue(msf.msf_ask("MACRO")["run"], "纯账本记录不占用资金，低优先级可进场")
+        msf.msf_buy("600000.XSHG", 30000, "DABAN")
         self.assertTrue(msf.msf_ask("MOMENTUM")["run"], "并行组内互不挡住")
         self.assertFalse(msf.msf_ask("MACRO")["run"], "低优先级必须被更高优先级挡住")
+        self.assertIn("600000.XSHG", msf.msf_vbook_codes("DABAN"), "账本口径的腿买入即记账")
 
     def test_buy_preempts_lower_priority_and_detains_today(self):
         msf.msf_buy("510300.XSHG", 50000, "MACRO")

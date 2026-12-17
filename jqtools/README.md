@@ -178,8 +178,8 @@ cp jqtools/jqtool_msf.py /tmp/jqmsf.py && jqcli research upload /tmp/jqmsf.py
 虚拟账本（2026-11-24 在策略侧引入）迁入容器：`msf_vbook_add/del/codes/has/meta/all`，
 随 spec 持久化。账本由策略按自己的买卖信号写入 / 销账：`msf_vbook_add` 在买入信号
 发出时记账、`msf_vbook_del` 在卖出信号发出时销账，与真实成交解耦。
-2026-12-17 起 `msf_buy` / `msf_buy_amount` / `msf_close` / `msf_close_all` 的
-`phantom` / `price` 参数已移除（订单接口不再自动写 / 销账本）。
+2026-12-17 起（v0.5.5）记账 / 销账改由订单接口自动完成（见下方 v0.5.5 小节），
+策略不再手工调 `msf_vbook_add` / `msf_vbook_del`。
 
 **删除**（实测零触发或与三机制重复）：`ratio` 借用同行（`_others_unused`）、
 `max_borrow_ratio`、`enable_cash_clamp`、`min_open_grant`、`max_total_exposure_ratio`、
@@ -231,6 +231,33 @@ v0.3.0 把 `msf_preempt` 作为原语交给策略，实际结果是策略侧手�
 
 当前版本全区间实测 +10084.68% / 回撤 22.76%（`65512209`），基准 +10123.20% / 23.17%（`65493637`），
 差 −38.52pp（相对 0.38%），来源是抄底金额口径从「清场后可用现金」改成「名义额度」。
+
+### v0.5.4 成交判定收进框架（2026-12-17）
+
+新增 `msf_filled(order)` / `msf_fill_result(order, security)`（`is_full / partial / none` +
+剩余股数）：「这笔单到底成没成」不再由策略各抄一份。`msf_close_all` 与 `msf_preempt`
+先卖真实持仓再按结果清账本。`phantom` 自动记账参数从订单接口移除（账本先回到策略手工维护）。
+
+### v0.5.5 账本规则下沉到订单接口（2026-12-17）
+
+策略侧只发信号，记账 / 销账全部由容器完成，不再手工调 `msf_vbook_add/del`：
+
+1. **买入即记账**：`msf_buy` / `msf_buy_amount` 新增可选 `price` 参数（账本买入价；
+   不传则取订单成交均价）。账本口径的腿（所在优先级在 `parallel_groups` 里）下单即
+   记一条账本，默认所有买入信号都成交进账本，不看真实成交几股。
+2. **卖出按成交销账**：`msf_close(security, sid=None)` 先判账本归属（`sid` 优先，
+   缺省按 owner）。真有仓 → 下卖单，`msf_fill_result` 判全额成交才销账，跌停 / 停牌
+   卖不掉时账本保留、下一时点重试；只有账本没有真实仓 → 不发真实单，直接销账。
+3. **持仓视图**：新增 `msf_position(sid, security)` / `msf_positions(sid=None)`。
+   账本腿有真实仓 → 返回真实数据（`buy_date` / `buy_price` 取账本）；只有账本 →
+   `total_amount=0`、`avg_cost=buy_price` 的视图；非账本腿 → 原样返回平台 Position。
+   策略读持仓一律走这两个接口（或 `msf_ask(sid)['holdings']`），不再直接读
+   `context.portfolio.positions`。
+4. **重启自动恢复**：`msf_init` 幂等重建时先 `_load_spec()` 抓走上次的
+   账本 / detain / 占用 / 待信号再 reset，策略侧的 `_prev_vbook` 抓取与重放代码删除。
+
+全区间对照（2021-01-01 ~ 2026-11-30，10 万起）：改造前后逐位一致，见
+`LingStrategies/strategies_good/ling_multi_strategies/optimization.md` 的账本重构条目。
 
 ## 本地 lq 策略怎么用
 

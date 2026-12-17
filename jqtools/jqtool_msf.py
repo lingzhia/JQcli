@@ -26,7 +26,10 @@ jqmsf —— 聚宽策略侧「多策略资金容器」自定义库。
 - 空闲资金池：``idle = 总资产 − Σ(各腿持仓市值)``（推导量，不记借贷账）
 - 可互相借用：``usable = 自己名义 + 其他腿未花完的名义``
 - 跨级抢占：``msf_preempt`` 清掉所有优先级严格更低的腿（同级不抢）
-- 下单收口：``msf_buy / msf_buy_amount / msf_sell / msf_close``，成交即登记归属
+- 下单收口：``msf_buy / msf_buy_amount / msf_sell / msf_close``，成交即登记归属；
+  账本口径的腿（优先级开了同级并行）由这些接口自动记账/销账，策略只发信号
+- 持仓查询：``msf_ask``（该不该跑 + 持仓代码）、``msf_position`` / ``msf_positions``
+  （按腿配置返回持仓内容：账本口径含账本记录），策略不直接读 ``context.portfolio.positions``
 - 归属唯一事实来源：``_ctx.owner[security] = sid``（不再靠代码前缀猜）
 - 收益归因：``msf_record`` 按归属拆到各腿
 - 状态自愈：配置持久化到 ``g``，进程重启/reload 后 ``msf_rebind`` 完整重建
@@ -102,7 +105,7 @@ import inspect
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.5.4"
+__version__ = "0.5.5"
 MSF_VERSION = __version__
 
 # 公开 API 白名单：from jqmsf import *
@@ -117,6 +120,8 @@ __all__ = [
     "msf_filled",
     "msf_fill_result",
     "msf_holdings",
+    "msf_position",
+    "msf_positions",
     "msf_owner",
     "msf_vbook_add",
     "msf_vbook_del",
@@ -897,6 +902,11 @@ def msf_init(
       否则重启恢复出来的还是旧规则（见该函数 docstring）。
     sid_resolver: 可调用兜底（优先于 sid_rules；lambda 不可 pickle，不要指望它跨进程存活）
     """
+    # 先抓走上次持久化的运行时状态（账本/失效/占用/待信号）：
+    # msf_init 是幂等重建（模拟盘每天进程重启都会走到），不恢复的话
+    # 账本一清空，腿就以为自己空仓 —— 该卖的不卖、已持有的重复买；
+    # 占用腿丢失则低优先级腿同一天会重新进场（见 _spec_from_state 同段注释）。
+    prev = _load_spec()
     _ctx.reset_config()          # 先清（含 context），再绑，避免被清掉
     _bind_context(context)
     _ctx.allow_shared = bool(allow_shared)
@@ -911,6 +921,17 @@ def msf_init(
     for item in items:
         acc = _make_account(item)
         _ctx.accounts[acc.pop("sid")] = acc
+    if prev:
+        _ctx.vbook = {
+            str(s): dict((str(c), dict(m or {})) for c, m in (book or {}).items())
+            for s, book in (prev.get("vbook") or {}).items()
+        }
+        _ctx.detain = {
+            str(s): dict(m or {}) for s, m in (prev.get("detain") or {}).items()
+        }
+        occ = prev.get("occupier")
+        _ctx.occupier = dict(occ) if isinstance(occ, dict) and occ.get("sid") else None
+        _ctx.reserves = dict(prev.get("reserves") or {})
     _ctx.owner = {}
     _ctx.initialized = True
     _persist_spec(_spec_from_state())
@@ -1160,6 +1181,9 @@ def _today_str() -> str:
 def msf_vbook_add(sid: str, code: Any, buy_date: Any = None, buy_price: float = 0.0) -> None:
     """记账：某腿「已对某标的下过买单」。
 
+    通常无需手动调用：``msf_buy`` / ``msf_buy_amount`` 对账本口径的腿
+    （优先级开了同级并行）会自动记账；本函数主要供测试与异常恢复使用。
+
     与 ``msf_reserve`` 的区别：reserve 记「今天有信号待执行」（换日清），
     vbook 记「这条腿认为这只票归我」（本腿卖出才销账）。两者都走
     ``_G_SPEC_KEY`` 通道持久化，进程重启后自动恢复。
@@ -1333,6 +1357,19 @@ def msf_parallel(priority: int) -> bool:
         return int(priority) in [int(p) for p in _ctx.parallel_groups]
     except Exception:
         return False
+
+
+def _phantom(sid: str) -> bool:
+    """该腿是否走账本口径（= 所在优先级开了同级并行）。
+
+    账本口径的腿：买入信号即记账（默认所有买入都成交进账本）、卖出信号按
+    成交结果销账；持仓查询返回账本视图（见 ``msf_position``）。
+    非并行腿独占资金，真实持仓就是唯一事实，不记账。
+    """
+    acc = _acc(str(sid))
+    if acc is None:
+        return False
+    return msf_parallel(int(acc.get("priority", 1)))
 
 
 def msf_can_open(sid: str, day: Any = None) -> Tuple[bool, List[Dict[str, Any]]]:
@@ -1554,6 +1591,88 @@ def msf_ask(sid: str, day: Any = None) -> Dict[str, Any]:
     }
 
 
+class _LegPositionView(object):
+    """腿持仓视图（``msf_position`` 返回）。
+
+    字段与平台 Position 同名（``avg_cost`` / ``total_amount`` / ``value`` /
+    ``price`` / ``closeable_amount`` / ``transact_time``），外加账本元数据
+    ``buy_date`` / ``buy_price`` 与 ``real``（是否背靠真实持仓）。
+    只有账本、没有真实持仓时：``total_amount=0``、``avg_cost=账本买入价``。
+    """
+
+    def __init__(self, security, avg_cost=0.0, total_amount=0.0, value=0.0,
+                 price=0.0, closeable_amount=0.0, transact_time=None,
+                 buy_date=None, buy_price=0.0, real=False):
+        self.security = security
+        self.avg_cost = float(avg_cost or 0.0)
+        self.total_amount = float(total_amount or 0.0)
+        self.value = float(value or 0.0)
+        self.price = float(price or 0.0)
+        self.closeable_amount = float(closeable_amount or 0.0)
+        self.transact_time = transact_time
+        self.buy_date = buy_date
+        self.buy_price = float(buy_price or 0.0)
+        self.real = bool(real)
+
+
+def msf_position(sid: str, security: Any):
+    """**策略查「这条腿对某标的的持仓」的统一入口**（只读）。
+
+    msf 按腿的配置返回适合的持仓内容：
+
+    - 账本口径的腿（优先级开了同级并行）：真实持仓优先 —— 有真实持仓返回
+      真实数据视图；只有账本记录（买入委托未成交）返回账本视图
+      （``total_amount=0``、``avg_cost=账本买入价``）。
+    - 其余腿：返回平台真实持仓对象（没有则 ``None``）。
+    """
+    _ensure(_ctx.context)
+    sid = str(sid)
+    pos = _get_position(security)
+    meta = msf_vbook_meta(sid, security)
+    if _phantom(sid):
+        if _amount_of(pos) > 0:
+            return _LegPositionView(
+                security,
+                avg_cost=getattr(pos, "avg_cost", 0.0),
+                total_amount=getattr(pos, "total_amount", 0.0),
+                value=getattr(pos, "value", 0.0),
+                price=getattr(pos, "price", 0.0),
+                closeable_amount=getattr(pos, "closeable_amount", 0.0),
+                transact_time=getattr(pos, "transact_time", None),
+                buy_date=meta.get("buy_date"),
+                buy_price=meta.get("buy_price") or 0.0,
+                real=True,
+            )
+        if meta:
+            return _LegPositionView(
+                security,
+                avg_cost=meta.get("buy_price") or 0.0,
+                buy_date=meta.get("buy_date"),
+                buy_price=meta.get("buy_price") or 0.0,
+            )
+        return None
+    return pos
+
+
+def msf_positions(sid: Any = None) -> Dict[Any, Any]:
+    """持仓查询（只读）。
+
+    ``sid=None``：账户全部真实持仓（与平台 ``context.portfolio.positions`` 同源，
+    供盘后统计/风控等账户级遍历）。
+    传 ``sid``：该腿持仓视图 ``{code: msf_position(sid, code)}``，
+    账本口径的腿含账本记录。
+    """
+    _ensure(_ctx.context)
+    if sid is None:
+        return _positions()
+    out = {}
+    for code in _holding_view(str(sid))[0]:
+        pv = msf_position(sid, code)
+        if pv is not None:
+            out[code] = pv
+    return out
+
+
 def msf_close_all(sid: str) -> List[Dict[str, Any]]:
     """清掉某腿的全部持仓与账本，返回逐笔结果（策略按 ``msf_ask`` 的 ``must_close`` 调用）。
 
@@ -1563,7 +1682,7 @@ def msf_close_all(sid: str) -> List[Dict[str, Any]]:
     sid = str(sid)
     rows = []
     for sec in list(_holding_view(sid)[1]):
-        order = msf_close(sec)
+        order = msf_close(sec, sid=sid)
         res = msf_fill_result(order, sec) or {}
         rows.append({
             "security": sec,
@@ -1617,7 +1736,7 @@ def msf_preempt(sid: str, context: Any = None, targets: Optional[Sequence[str]] 
         rows = []
         held = list(msf_holdings(other))
         for sec in held:
-            order = msf_close(sec)
+            order = msf_close(sec, sid=other)
             res = msf_fill_result(order, sec) or {}
             filled = float(res.get("filled", 0.0) or 0.0)
             price = float(res.get("price", 0.0) or 0.0)
@@ -1735,8 +1854,13 @@ def _auto_preempt(sid: str) -> Dict[str, List[Dict[str, Any]]]:
 
 
 def _open(security: Any, value: float, sid: str, style: Any = None,
-          incremental: bool = False):
-    """买入收口：额度夹紧 + 归属登记。incremental=True 用 order_value（增量金额）。"""
+          incremental: bool = False, price: float = None):
+    """买入收口：归属登记 + 账本记账。incremental=True 用 order_value（增量金额）。
+
+    账本口径的腿（优先级开了同级并行）：委托发出即记账 —— 默认所有买入都成交
+    进虚拟账本，真实成交几股不影响腿的持仓视图。``price`` 是信号参考价（账本
+    记的买入价），缺省用委托价，再缺省记 0。
+    """
     _ensure(_ctx.context)
     sid = str(sid)
     acc = _acc(sid)
@@ -1768,6 +1892,11 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
         order = _order_value(security, grant, style)
     else:
         order = _order_target_value(security, grant, style)
+    # 账本记账：委托发出（拿到订单对象）即记，不看真实成交几股。
+    # 委托被平台直接拒绝（返回 None，如停牌/资金不足）时没有订单对象，不记。
+    if order is not None and _phantom(sid):
+        px = float(price) if price else _order_price(order)
+        msf_vbook_add(sid, security, _today_str(), px)
     filled = _order_filled(order)
     if filled > 0:
         _register_owner(security, sid)
@@ -1780,29 +1909,65 @@ def _open(security: Any, value: float, sid: str, style: Any = None,
     return order
 
 
-def msf_buy(security: Any, value: float, sid: str, style: Any = None):
+def msf_buy(security: Any, value: float, sid: str, style: Any = None,
+            price: float = None):
     """统一买入（目标市值语义）。
 
     ``value`` = 期望持仓市值；实际下单额受容器额度夹紧（``msf_usable``）。
     适合「一只标的占一条腿」的场景；每只固定金额的多持仓腿用 ``msf_buy_amount``。
 
-    虚拟账本只由策略按自己的信号写入（``msf_vbook_add``），本函数不碰账本。
+    账本口径的腿由本接口自动记账（见 ``_open``）：策略只发买入信号，
+    是否走账本逻辑、记什么价，是容器内部的事。
     """
-    return _open(security, value, sid, style, incremental=False)
+    return _open(security, value, sid, style, incremental=False, price=price)
 
 
-def msf_buy_amount(security: Any, amount: float, sid: str, style: Any = None):
+def msf_buy_amount(security: Any, amount: float, sid: str, style: Any = None,
+                   price: float = None):
     """增量买入（``order_value`` 语义）：在现有持仓上再加 ``amount`` 金额。
 
     多持仓腿（如打板每只固定金额）用这个，避免 ``msf_buy`` 的「目标市值」把已有持仓砍掉。
-    虚拟账本只由策略按自己的信号写入（``msf_vbook_add``），本函数不碰账本。
+    账本口径的腿由本接口自动记账（见 ``_open``）。
     """
-    return _open(security, amount, sid, style, incremental=True)
+    return _open(security, amount, sid, style, incremental=True, price=price)
 
 
-def msf_sell(security: Any, value: float = 0.0, style: Any = None):
-    """目标市值卖出；``value=0`` 等价全平（并清归属）。"""
+def _settle_vbook_on_close(sid: Any, security: Any, order: Any) -> None:
+    """卖出信号后的账本结算（只在账本口径的腿上生效，2026-12-17 用户口径）。
+
+    规则：
+    - 该腿这只票**有真实持仓**：只有真卖出成功（全额成交）才销账；
+      未成交/部分成交保留记录，下一时点随卖出信号重试。
+    - **只有账本、没有真实持仓**（买入委托从未成交留下的账）：卖出信号
+      发出即销账 —— 本来就没有真实仓可卖。
+    """
+    sid = str(sid)
+    if not sid or not msf_vbook_has(sid, security):
+        return
+    if _pos_amount(security) > 0:
+        if msf_fill_result(order, security)["is_full"]:
+            msf_vbook_del(sid, security)
+        return
+    msf_vbook_del(sid, security)
+
+
+def msf_sell(security: Any, value: float = 0.0, style: Any = None,
+             sid: Any = None):
+    """目标市值卖出；``value=0`` 等价全平（并清归属）。
+
+    ``sid`` 是发卖出信号的腿。账本口径的腿（优先级开了同级并行）在全平
+    （``value=0``）时由容器自动结算账本（见 ``_settle_vbook_on_close``）；
+    不传则按归属表推断。部分卖出（``value>0``）不动账本 —— 账本记的是
+    「这条腿持有这只票」，只要还留着仓就留着记录。
+    """
     _ensure(_ctx.context)
+    ledger_sid = str(sid) if sid else _ctx.owner.get(security)
+    # 只有账本、没有真实持仓：全平信号无需真实下单，销账即完成
+    if (ledger_sid and value <= 0 and _phantom(ledger_sid)
+            and msf_vbook_has(ledger_sid, security)
+            and _pos_amount(security) <= 0):
+        msf_vbook_del(ledger_sid, security)
+        return None
     sid = _ctx.owner.get(security)
     order = _order_target_value(security, float(value), style)
     filled = abs(_order_filled(order))
@@ -1814,17 +1979,23 @@ def msf_sell(security: Any, value: float = 0.0, style: Any = None):
         _unregister_owner(security)
     elif sid and filled > 0:
         _log("info", f"[卖出部分] {security} remaining={remaining} 保留归属 {sid}")
+    if value <= 0 and ledger_sid:
+        _settle_vbook_on_close(ledger_sid, security, order)
     return order
 
 
-def msf_close(security: Any):
+def msf_close(security: Any, sid: Any = None):
     """全平并清理归属。
 
-    虚拟账本由策略自己销账（``msf_vbook_del``）；本函数只管真实持仓的下单，
-    不碰账本 —— 同一只票被两条腿各自记账、或只有账本没有真实持仓时都如此。
+    ``sid`` 是发卖出信号的腿（并行组的腿必传，账本结算要用）；不传则按
+    归属表推断。账本口径的腿由容器在本函数内自动结算账本（见
+    ``msf_sell`` / ``_settle_vbook_on_close``）：
+
+    - 有真实持仓 → 真卖出成功才销账，未成交保留记录重试；
+    - 只有账本没有真实持仓 → 不发真实单，卖出信号发出即销账。
     """
     _ensure(_ctx.context)
-    order = msf_sell(security, 0.0)
+    order = msf_sell(security, 0.0, sid=sid)
     return order
 
 
