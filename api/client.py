@@ -1317,7 +1317,6 @@ class JQClient:
             shutil.copy(local_file_path, strategy_copy)
 
         summary_saved = False
-        html_saved = False
 
         # 保存回测结果摘要
         if backtest_result:
@@ -1329,17 +1328,6 @@ class JQClient:
                 self._log.info(f"[JQClient] 回测结果摘要已保存: {summary_path}")
             except Exception as e:
                 self._log.warning(f"[JQClient] 保存回测结果摘要失败: {e}")
-
-            # 生成 HTML 可视化报告
-            if backtest_result.get("status") == "回测完成":
-                try:
-                    from modules.algorithm.backtest_report import generate_backtest_html_report
-                    html_path = os.path.join(target_dir, "report.html")
-                    generate_backtest_html_report(backtest_result, output_path=html_path)
-                    html_saved = True
-                    self._log.info(f"[JQClient] HTML 报告已生成: {html_path}")
-                except Exception as e:
-                    self._log.warning(f"[JQClient] HTML 报告生成失败: {e}")
 
         # 自动解析交易/持仓(按父项目策略目录 skill 规范,纯本地)
         log_full_path = os.path.join(target_dir, log_file_name)

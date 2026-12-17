@@ -76,12 +76,13 @@ jqcli strategies run 策略名称 \
 策略文件所在目录/
 ├── my_strategy.py              # 策略文件
 └── result_jq/
-    └── my_strategy_YYYYMMDD_HHMMSS_2026-01-01_2026-06-11_100000/
-        ├── my_strategy.py           # 策略副本
-        ├── summary.json              # 回测结果摘要
-        ├── report.html               # HTML 可视化报告
-        └── *.log                     # 日志文件
+    └── backtest_my_strategy_YYYYMMDD_HHMMSS_20260101_20260611_100000/
+        ├── my_strategy.py           # 策略副本（合格凭据）
+        ├── summary.json              # 回测结果摘要（日志派生）
+        └── <目录名>.log               # 日志文件（合格凭据）
 ```
+
+> 不再生成 `report.html`。
 
 ### 日志没落盘时的兜底（`result_jq/` 下无 `.log`）
 

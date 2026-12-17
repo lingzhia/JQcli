@@ -764,14 +764,15 @@ jqcli strategies result <backtest_id>
 strategy_directory/
 ├── my_strategy.py              # 策略文件
 └── result_jq/
-    └── my_strategy_YYYYMMDD_HHMMSS_YYYY-MM-DD_YYYY-MM-DD_100000/
+    └── backtest_my_strategy_YYYYMMDD_HHMMSS_YYYYMMDD_YYYYMMDD_100000/
         ├── my_strategy.py            # 策略代码快照
-        ├── summary.json              # 回测指标摘要
-        ├── trades.json               # 交易明细
-        ├── holdings.json             # 每日持仓
-        ├── report.html               # HTML 可视化报告
-        └── *.log                     # 回测日志
+        ├── summary.json              # 回测指标摘要（日志派生）
+        ├── <目录名>.trades.json       # 交易明细（日志派生）
+        ├── <目录名>.holdings.json     # 每日持仓（日志派生）
+        └── <目录名>.log               # 回测日志
 ```
+
+> 不再生成 `report.html`；结果目录的合格凭据是「日志 + 策略代码快照」，其余 JSON 都是日志派生物。
 
 ### 5.4 注意事项
 

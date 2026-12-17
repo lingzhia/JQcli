@@ -129,7 +129,7 @@ jqcli backtest ./my_strategy.py \
     --capital 100000
 ```
 
-- **结果目录**：`./result_jq/<策略名>_<时间戳>_<起>_<止>_<资金>/` 下含 `summary.json` / `trades.json` / `holdings.json` / `report.html` / `.log` 与策略代码快照。
+- **结果目录**：`./result_jq/backtest_<策略名>_<运行时间>_<起>_<止>_<资金>/` 下含 `.log` 与策略代码快照（合格凭据），以及 `summary.json` / `.trades.json` / `.holdings.json`（日志派生物）；**不生成 HTML 报告**。
 - **完整流程**详见 `skills/jqcli-backtest-workflow.md`（含 `backtest all` / `parse` 等子用法）。
 - **必备导入**：策略文件首行 `from jqtool import *`，否则报"策略文件校验失败"。
 - **找不到日志时的兜底**：若 `result_jq/` 下没 `.log`（偶发：轮询/下载超时），日志其实还在聚宽研究环境 `logs/` 目录，可手动捞回来：
@@ -389,4 +389,3 @@ JQcli/                            # 仓库根
 → 参考 [docs/test-guide.md](docs/test-guide.md)，按其中的测试命令与成功标准逐项检查。
 
 该手册覆盖：登录态、积分任务、查询积分、策略 CRUD、回测运行、回测历史、回测结果/错误、研究环境文件、认证管理等每个命令的预期输出与判据。
-

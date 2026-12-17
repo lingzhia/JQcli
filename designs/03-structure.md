@@ -92,11 +92,13 @@ JQCLI/
 jqcli backtest <file>
   → 建策略 → 上传代码 → 提交回测 → 轮询
   → 下载日志 → log_parser 解析
-  → result_jq/<策略>_<时间戳>_<起>_<止>_<资金>/
-        summary.json / trades.json / holdings.json
-        report.html / *.log / 策略代码快照
+  → result_jq/backtest_<策略名>_<运行时间>_<起>_<止>_<资金>/
+        *.log / 策略代码快照（合格凭据）
+        summary.json / .trades.json / .holdings.json（日志派生）
   → 写入本地 SQLite（modules/history）
 ```
+
+> 不再生成 HTML 报告。
 
 ## 如何新增功能（检查清单）
 
