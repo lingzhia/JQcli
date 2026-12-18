@@ -99,6 +99,24 @@ class TestParseTrades(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_float_text_integer_fields(self):
+        """历史策略曾把数量写成浮点文本（如 数量=11000.0），解析需兼容取整。"""
+        line = _tradeln(date="2021-03-03", time="11:25", direction="卖出",
+                         code="600292.XSHG", price="10.86", quantity="11000.0",
+                         ret="-0.97%", days="3.0", reason="尾盘卖出")
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+            f.write(line)
+            path = f.name
+        try:
+            trades = parse_trades(path)
+            self.assertEqual(len(trades), 1)
+            self.assertEqual(trades[0]["quantity"], 11000)
+            self.assertEqual(trades[0]["hold_days"], 3)
+            self.assertIsInstance(trades[0]["quantity"], int)
+            self.assertIsInstance(trades[0]["hold_days"], int)
+        finally:
+            os.unlink(path)
+
 
 class TestParseHoldings(unittest.TestCase):
     def test_basic(self):
@@ -143,6 +161,20 @@ class TestParseHoldings(unittest.TestCase):
             self.assertEqual(len(snaps[0]["holdings"]), 2)
             self.assertEqual(snaps[0]["holdings"][0]["code"], "600000.XSHG")
             self.assertEqual(snaps[0]["holdings"][1]["code"], "000001.XSHE")
+        finally:
+            os.unlink(path)
+
+    def test_float_text_positions_count(self):
+        """盘后持仓数写成浮点文本时同样兼容，且仍能读出持仓明细。"""
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+            f.write(_headerln("2026-06-05", 1, 100000.0, 50000.0, "+1.00%").replace("持仓数=1", "持仓数=1.0"))
+            f.write(_holdln("600000.XSHG", 10.00, 10.50, "+5.00%", 2))
+            path = f.name
+        try:
+            snaps = parse_holdings(path)
+            self.assertEqual(len(snaps), 1)
+            self.assertEqual(snaps[0]["positions_count"], 1)
+            self.assertEqual(len(snaps[0]["holdings"]), 1)
         finally:
             os.unlink(path)
 

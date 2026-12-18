@@ -10,6 +10,7 @@
 正则用 re.search,允许锚定在行中任意位置。
 """
 
+import math
 import re
 from typing import Any
 
@@ -22,7 +23,7 @@ _TRADE_RE = re.compile(
 
 # 盘后段头: 5 字段
 _HEADER_RE = re.compile(
-    r"\[盘后\] 日期=(\S+) 持仓数=(\d+) "
+    r"\[盘后\] 日期=(\S+) 持仓数=(\d+(?:\.\d+)?) "
     r"总资产=(\S+) 现金=(\S+) 当日收益=(\S+)"
 )
 
@@ -38,7 +39,19 @@ def _to_float(s: str) -> float:
 
 
 def _to_int(s: str) -> int:
-    return int(s)
+    """解析整数字段。
+
+    兼容策略把整数写成浮点文本的历史日志（如 数量=11000.0、持仓数=1.0）：
+    整数直接转换；浮点文本取整（有限值），其余非法值照常抛 ValueError。
+    """
+    s = s.strip()
+    try:
+        return int(s)
+    except ValueError:
+        f = float(s)
+        if not math.isfinite(f):
+            raise ValueError(f"非法整数字段: {s!r}")
+        return int(f)
 
 
 def _build_trade(m: re.Match) -> dict[str, Any]:
